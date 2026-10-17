@@ -207,75 +207,34 @@ if(BUILD_TESTING)
         tests/process_stdio_child.c
     )
 
-    if(WIN32)
-        find_program(
-            CIETO_POWERSHELL_EXECUTABLE
-            NAMES powershell.exe powershell pwsh.exe pwsh
-        )
+    file(GLOB CIETO_SCRIPT_TESTS
+        CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/tests/test_*.cies"
+    )
 
-        if(NOT CIETO_POWERSHELL_EXECUTABLE)
-            message(FATAL_ERROR "PowerShell was not found.")
-        endif()
+    foreach(script IN LISTS CIETO_SCRIPT_TESTS)
+        get_filename_component(script_name "${script}" NAME_WE)
+        string(REGEX REPLACE "^test_" "" script_name "${script_name}")
 
-        add_test(
-            NAME cieto_script_tests
-            COMMAND
-                "${CIETO_POWERSHELL_EXECUTABLE}"
-                -NoProfile
-                -ExecutionPolicy Bypass
-                -File "${CMAKE_SOURCE_DIR}/tests/run_tests.ps1"
-        )
-
-        set_tests_properties(cieto_script_tests PROPERTIES
-            ENVIRONMENT "CIETO_EXEC=$<TARGET_FILE:cieto>;TIMEOUT_SEC=60"
-        )
+        set(normal_test "cieto_script_${script_name}")
+        set(no_opt_test "${normal_test}_no_opt")
 
         add_test(
-            NAME cieto_script_tests_no_opt
-            COMMAND
-                "${CIETO_POWERSHELL_EXECUTABLE}"
-                -NoProfile
-                -ExecutionPolicy Bypass
-                -File "${CMAKE_SOURCE_DIR}/tests/run_tests.ps1"
+            NAME "${normal_test}"
+            COMMAND $<TARGET_FILE:cieto> "${script}"
         )
-
-        set_tests_properties(cieto_script_tests_no_opt PROPERTIES
-            ENVIRONMENT "CIETO_EXEC=$<TARGET_FILE:cieto>;TIMEOUT_SEC=60;CIETO_COMPARE_ARGS=--no-opt"
-        )
-    else()
-        find_program(
-            CIETO_BASH_EXECUTABLE
-            NAMES bash
-        )
-
-        if(NOT CIETO_BASH_EXECUTABLE)
-            message(FATAL_ERROR "Bash was not found.")
-        endif()
-
         add_test(
-            NAME cieto_script_tests
-            COMMAND
-                "${CIETO_BASH_EXECUTABLE}"
-                "${CMAKE_SOURCE_DIR}/tests/run_tests.sh"
-                "$<TARGET_FILE:cieto>"
-                "60"
+            NAME "${no_opt_test}"
+            COMMAND $<TARGET_FILE:cieto> --no-opt "${script}"
+        )
+
+        set_tests_properties("${normal_test}" "${no_opt_test}" PROPERTIES
+            ENVIRONMENT
+                "CIETO_EXEC=$<TARGET_FILE:cieto>;CIETO_PROCESS_STDIO_CHILD=$<TARGET_FILE:cieto_process_stdio_child>"
+            TIMEOUT 60
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/tests"
         )
-
-        add_test(
-            NAME cieto_script_tests_no_opt
-            COMMAND
-                "${CIETO_BASH_EXECUTABLE}"
-                "${CMAKE_SOURCE_DIR}/tests/run_tests.sh"
-                "$<TARGET_FILE:cieto>"
-                "60"
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/tests"
-        )
-
-        set_tests_properties(cieto_script_tests_no_opt PROPERTIES
-            ENVIRONMENT "CIETO_COMPARE_ARGS=--no-opt"
-        )
-    endif()
+    endforeach()
 
     add_test(
         NAME cieto_dump_no_opt

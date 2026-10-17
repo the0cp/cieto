@@ -50,7 +50,8 @@ static void hostRecord(CieCall* call, void* userData) {
     cie_call_return_bool(call, true);
 }
 
-static int reportStatus(CieVM* vm, const char* operation, CieStatus status) {
+static int reportFailure(CieVM* vm, const char* operation,
+                         CieStatus status) {
     const char* error = cie_vm_last_error(vm);
 
     fprintf(stderr, "%s failed: %s\n", operation, error != NULL ? error : cie_status_string(status));
@@ -58,30 +59,19 @@ static int reportStatus(CieVM* vm, const char* operation, CieStatus status) {
     return 1;
 }
 
-int main(void) {
-    CieVM* vm = cie_vm_create();
-
-    if(vm == NULL){
-        fprintf(stderr, "Could not create Cieto VM.\n");
-        return 1;
-    }
-
+static int runTest(CieVM* vm) {
     HostState state = {0};
 
     CieStatus status = cie_vm_register_native(vm, "hostAdd", hostAdd, &state);
 
     if(status != CIE_STATUS_OK){
-        int result = reportStatus(vm, "Registering hostAdd", status);
-        cie_vm_destroy(vm);
-        return result;
+        return reportFailure(vm, "Registering hostAdd", status);
     }
 
     status = cie_vm_register_native(vm, "hostRecord", hostRecord, &state);
 
     if(status != CIE_STATUS_OK){
-        int result = reportStatus(vm, "Registering hostRecord", status);
-        cie_vm_destroy(vm);
-        return result;
+        return reportFailure(vm, "Registering hostRecord", status);
     }
 
     const char* source =
@@ -91,26 +81,21 @@ int main(void) {
     status = cie_vm_eval(vm, source, "embedding_native_function.cies");
 
     if(status != CIE_STATUS_OK){
-        int result = reportStatus(vm, "Execution", status);
-        cie_vm_destroy(vm);
-        return result;
+        return reportFailure(vm, "Execution", status);
     }
 
     if(state.addCalls != 1){
         fprintf(stderr, "Expected hostAdd() to be called once, got %d calls.\n", state.addCalls);
-        cie_vm_destroy(vm);
         return 1;
     }
 
     if(state.recordCalls != 1){
         fprintf(stderr, "Expected hostRecord() to be called once, got %d calls.\n", state.recordCalls);
-        cie_vm_destroy(vm);
         return 1;
     }
 
     if(state.recordedValue != 42.0){
         fprintf(stderr, "Expected recorded value 42, got %.14g.\n", state.recordedValue);
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -123,7 +108,6 @@ int main(void) {
 
     if(status != CIE_STATUS_RUNTIME_ERROR){
         fprintf(stderr, "Expected runtime error, got %s.\n", cie_status_string(status));
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -131,7 +115,6 @@ int main(void) {
 
     if(error == NULL || strstr(error, "expects two numbers") == NULL){
         fprintf(stderr, "Unexpected callback error: %s\n", error != NULL ? error : "<none>");
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -144,19 +127,28 @@ int main(void) {
     );
 
     if(status != CIE_STATUS_OK){
-        int result = reportStatus(vm, "Nested execution", status);
-        cie_vm_destroy(vm);
-        return result;
+        return reportFailure(vm, "Nested execution", status);
     }
 
     if(state.recordedValue != 42.0){
         fprintf(stderr, "Expected nested result 42, got %.14g.\n", state.recordedValue);
-        cie_vm_destroy(vm);
         return 1;
     }
 
     printf("Nested host function result: %.14g\n", state.recordedValue);
 
-    cie_vm_destroy(vm);
     return 0;
+}
+
+int main(void) {
+    CieVM* vm = cie_vm_create();
+
+    if(vm == NULL){
+        fprintf(stderr, "Could not create Cieto VM.\n");
+        return 1;
+    }
+
+    int exitCode = runTest(vm);
+    cie_vm_destroy(vm);
+    return exitCode;
 }

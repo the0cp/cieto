@@ -3,14 +3,7 @@
 
 #include <cieto.h>
 
-int main(void){
-    CieVM* vm = cie_vm_create();
-
-    if(vm == NULL){
-        fprintf(stderr, "Could not create Cieto VM.\n");
-        return 1;
-    }
-
+static int runTest(CieVM* vm){
     const char* source =
         "import \"os\";\n"
         "os.exit(7);\n"
@@ -24,8 +17,6 @@ int main(void){
 
     if(status != CIE_STATUS_RUNTIME_ERROR){
         fprintf(stderr, "Expected runtime error, got: %s\n", cie_status_string(status));
-
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -33,20 +24,29 @@ int main(void){
 
     if(error == NULL){
         fprintf(stderr, "Expected an error message.\n");
-        cie_vm_destroy(vm);
         return 1;
     }
 
     if(strstr(error, "disabled") == NULL){
         fprintf(stderr, "Unexpected error message: %s\n", error);
-
-        cie_vm_destroy(vm);
         return 1;
     }
 
     printf("Host survived os.exit().\n");
     printf("Captured error: %s\n", error);
 
-    cie_vm_destroy(vm);
     return 0;
+}
+
+int main(void){
+    CieVM* vm = cie_vm_create();
+
+    if(vm == NULL){
+        fprintf(stderr, "Could not create Cieto VM.\n");
+        return 1;
+    }
+
+    int exitCode = runTest(vm);
+    cie_vm_destroy(vm);
+    return exitCode;
 }

@@ -20,14 +20,7 @@ static void bufferWrite(const char* text, size_t length, void* userData){
     buffer->data[buffer->length] = '\0';
 }
 
-int main(void){
-    CieVM* vm = cie_vm_create();
-
-    if(vm == NULL){
-        fprintf(stderr, "Could not create Cieto VM.\n");
-        return 1;
-    }
-
+static int runTest(CieVM* vm){
     Buffer out = {0};
     Buffer err = {0};
 
@@ -44,13 +37,11 @@ int main(void){
 
     if(status != CIE_STATUS_OK){
         fprintf(stderr, "Unexpected eval failure: %s\n", cie_status_string(status));
-        cie_vm_destroy(vm);
         return 1;
     }
 
     if(strcmp(out.data, "hello\n42\n[1, true, null]\n") != 0){
         fprintf(stderr, "Unexpected captured output: [%s]\n", out.data);
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -58,13 +49,11 @@ int main(void){
 
     if(status != CIE_STATUS_RUNTIME_ERROR){
         fprintf(stderr, "Expected runtime error, got %s.\n", cie_status_string(status));
-        cie_vm_destroy(vm);
         return 1;
     }
 
     if(strstr(err.data, "Division by zero") == NULL){
         fprintf(stderr, "Unexpected captured error: [%s]\n", err.data);
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -74,7 +63,6 @@ int main(void){
 
     if(status != CIE_STATUS_COMPILE_ERROR){
         fprintf(stderr, "Expected compile error, got %s.\n", cie_status_string(status));
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -82,13 +70,24 @@ int main(void){
     if(strstr(err.data, "<compile_error>, line 1:13") == NULL ||
        lastError == NULL || strstr(lastError, "Expect expression") == NULL){
         fprintf(stderr, "Unexpected compile diagnostic: [%s]\n", err.data);
-        cie_vm_destroy(vm);
         return 1;
     }
 
     printf("Captured output: %s", out.data);
     printf("Captured error: %s", err.data);
 
-    cie_vm_destroy(vm);
     return 0;
+}
+
+int main(void){
+    CieVM* vm = cie_vm_create();
+
+    if(vm == NULL){
+        fprintf(stderr, "Could not create Cieto VM.\n");
+        return 1;
+    }
+
+    int exitCode = runTest(vm);
+    cie_vm_destroy(vm);
+    return exitCode;
 }

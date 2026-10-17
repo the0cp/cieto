@@ -33,21 +33,12 @@ static int reportFailure(CieVM* vm, const char* operation,
     return 1;
 }
 
-int main(void) {
-    CieVM* vm = cie_vm_create();
-
-    if(vm == NULL){
-        fprintf(stderr, "Could not create Cieto VM.\n");
-        return 1;
-    }
-
+static int runTest(CieVM* vm) {
     CieStatus status =
         cie_vm_register_native(vm, "hostAdd", hostAdd, NULL);
 
     if(status != CIE_STATUS_OK){
-        int exitCode = reportFailure(vm, "Registering hostAdd", status);
-        cie_vm_destroy(vm);
-        return exitCode;
+        return reportFailure(vm, "Registering hostAdd", status);
     }
 
     const char* source =
@@ -68,9 +59,7 @@ int main(void) {
     status = cie_vm_eval(vm, source, "embedding_call_script.cies");
 
     if(status != CIE_STATUS_OK){
-        int exitCode = reportFailure(vm, "Loading Cieto functions", status);
-        cie_vm_destroy(vm);
-        return exitCode;
+        return reportFailure(vm, "Loading Cieto functions", status);
     }
 
     CieValue addArgs[] = {
@@ -82,14 +71,11 @@ int main(void) {
     status = cie_vm_call(vm, "add", 2, addArgs, &result);
 
     if(status != CIE_STATUS_OK){
-        int exitCode = reportFailure(vm, "Calling add", status);
-        cie_vm_destroy(vm);
-        return exitCode;
+        return reportFailure(vm, "Calling add", status);
     }
 
     if(result.type != CIE_VALUE_NUMBER || result.as.number != 42.0){
         fprintf(stderr, "Expected add() to return 42.\n");
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -103,14 +89,11 @@ int main(void) {
     status = cie_vm_call(vm, "calculate", 2, calculateArgs, &result);
 
     if(status != CIE_STATUS_OK){
-        int exitCode = reportFailure(vm, "Calling calculate", status);
-        cie_vm_destroy(vm);
-        return exitCode;
+        return reportFailure(vm, "Calling calculate", status);
     }
 
     if(result.type != CIE_VALUE_NUMBER || result.as.number != 42.0){
         fprintf(stderr, "Expected calculate() to return 42.\n");
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -120,7 +103,6 @@ int main(void) {
 
     if(status != CIE_STATUS_RUNTIME_ERROR){
         fprintf(stderr, "Expected missing function call to fail.\n");
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -129,7 +111,6 @@ int main(void) {
     if(error == NULL || strstr(error, "not defined") == NULL){
         fprintf(stderr, "Unexpected missing-function error: %s\n",
                 error != NULL ? error : "<none>");
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -139,7 +120,6 @@ int main(void) {
 
     if(status != CIE_STATUS_RUNTIME_ERROR){
         fprintf(stderr, "Expected non-callable global to fail.\n");
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -148,7 +128,6 @@ int main(void) {
     if(error == NULL || strstr(error, "Can only call") == NULL){
         fprintf(stderr, "Unexpected non-callable error: %s\n",
                 error != NULL ? error : "<none>");
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -158,7 +137,6 @@ int main(void) {
 
     if(status != CIE_STATUS_RUNTIME_ERROR){
         fprintf(stderr, "Expected failCall() to produce a runtime error.\n");
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -167,7 +145,6 @@ int main(void) {
     if(error == NULL || strstr(error, "expects two numbers") == NULL){
         fprintf(stderr, "Unexpected nested callback error: %s\n",
                 error != NULL ? error : "<none>");
-        cie_vm_destroy(vm);
         return 1;
     }
 
@@ -178,12 +155,13 @@ int main(void) {
     */
     status = cie_vm_call(vm, "add", 2, addArgs, &result);
 
-    if(status != CIE_STATUS_OK ||
-       result.type != CIE_VALUE_NUMBER ||
-       result.as.number != 42.0){
-        int exitCode = reportFailure(vm, "Calling add after recovery", status);
-        cie_vm_destroy(vm);
-        return exitCode;
+    if(status != CIE_STATUS_OK){
+        return reportFailure(vm, "Calling add after recovery", status);
+    }
+
+    if(result.type != CIE_VALUE_NUMBER || result.as.number != 42.0){
+        fprintf(stderr, "Expected recovered add() to return 42.\n");
+        return 1;
     }
 
     printf("VM recovered after failed call: %.14g\n", result.as.number);
@@ -205,11 +183,22 @@ int main(void) {
            strstr(error, iteratorErrors[i].expectedError) == NULL){
             fprintf(stderr, "Unexpected iterator API result: %s\n",
                     error != NULL ? error : cie_status_string(status));
-            cie_vm_destroy(vm);
             return 1;
         }
     }
 
-    cie_vm_destroy(vm);
     return 0;
+}
+
+int main(void) {
+    CieVM* vm = cie_vm_create();
+
+    if(vm == NULL){
+        fprintf(stderr, "Could not create Cieto VM.\n");
+        return 1;
+    }
+
+    int exitCode = runTest(vm);
+    cie_vm_destroy(vm);
+    return exitCode;
 }
