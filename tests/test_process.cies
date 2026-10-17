@@ -120,6 +120,7 @@ var optErrs = [
     ["env_name", "env names must be strings"],
     ["env_value", "env values must be strings"],
     ["env_null", "env must not contain null bytes"],
+    ["stdin_type", "stdin must be a string"],
     ["timeout_type", "timeout must be a number"],
     ["timeout_zero", "timeout must be finite and greater than zero"],
     ["timeout_negative", "timeout must be finite and greater than zero"],

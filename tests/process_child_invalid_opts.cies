@@ -25,6 +25,8 @@ if (mode == "opts_type") {
     process.run({argv = ["unused"], env = {NAME = 1}});
 } else if (mode == "env_null") {
     process.run({argv = ["unused"], env = {NAME = "bad\0value"}});
+} else if (mode == "stdin_type") {
+    process.run({argv = ["unused"], stdin = []});
 } else if (mode == "timeout_type") {
     process.run({argv = ["unused"], timeout = "1"});
 } else if (mode == "timeout_zero") {

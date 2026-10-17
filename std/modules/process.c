@@ -181,6 +181,15 @@ static bool readSpecMap(VM* vm, ObjectMap* map, ProcSpec* spec){
             if(!checkEnv(vm, spec->opts.env)){
                 return false;
             }
+        }else if(strEq(key, "stdin")){
+            if(!IS_STRING(entry->value)){
+                runtimeError(vm, "process.run stdin must be a string.\n");
+                return false;
+            }
+
+            ObjectString* input = AS_STRING(entry->value);
+            spec->opts.stdinData = input->chars;
+            spec->opts.stdinLen = input->length;
         }else if(strEq(key, "timeout")){
             if(!IS_NUM(entry->value)){
                 runtimeError(vm, "process.run timeout must be a number.\n");

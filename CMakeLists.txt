@@ -74,6 +74,11 @@ target_link_libraries(libcieto
         m
 )
 
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(libcieto PRIVATE Threads::Threads)
+endif()
+
 add_executable(cieto
     ${CMD_SRC}
 )
@@ -198,6 +203,10 @@ target_link_libraries(cieto_runtime_fs_tests
 include(CTest)
 
 if(BUILD_TESTING)
+    add_executable(cieto_process_stdio_child
+        tests/process_stdio_child.c
+    )
+
     if(WIN32)
         find_program(
             CIETO_POWERSHELL_EXECUTABLE
@@ -348,6 +357,10 @@ add_custom_target(check
         cieto_runtime_oop_tests
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
+
+if(BUILD_TESTING)
+    add_dependencies(check cieto_process_stdio_child)
+endif()
 
 install(TARGETS cieto libcieto
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

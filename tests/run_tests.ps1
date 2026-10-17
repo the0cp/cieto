@@ -38,6 +38,19 @@ Set CIETO_EXEC explicitly, for example:
 
 $cietoExec = (Resolve-Path -LiteralPath $cietoExec).Path
 $env:CIETO_EXEC = $cietoExec
+
+$stdioChild = $env:CIETO_PROCESS_STDIO_CHILD
+if ([string]::IsNullOrWhiteSpace($stdioChild)) {
+    $stdioChild = Join-Path `
+        (Split-Path -Parent $cietoExec) `
+        "cieto_process_stdio_child.exe"
+}
+if (-not (Test-Path -LiteralPath $stdioChild)) {
+    Write-Error "Process stdio test helper was not found: $stdioChild"
+    exit 1
+}
+$env:CIETO_PROCESS_STDIO_CHILD = (Resolve-Path -LiteralPath $stdioChild).Path
+
 $cietoArgs = $env:CIETO_ARGS
 $compareArgs = $env:CIETO_COMPARE_ARGS
 

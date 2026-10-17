@@ -1,0 +1,84 @@
+#include <stdio.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+static int writeBlock(FILE* stream, char byte, size_t size){
+    char block[4096];
+    memset(block, byte, sizeof(block));
+
+    while(size > 0){
+        size_t chunk = size < sizeof(block) ? size : sizeof(block);
+        if(fwrite(block, 1, chunk, stream) != chunk){
+            return 1;
+        }
+        size -= chunk;
+    }
+
+    return fflush(stream) == 0 ? 0 : 1;
+}
+
+static int copyInput(void){
+    char block[4096];
+    size_t size;
+
+    while((size = fread(block, 1, sizeof(block), stdin)) > 0){
+        if(fwrite(block, 1, size, stdout) != size){
+            return 1;
+        }
+    }
+
+    return ferror(stdin) || fflush(stdout) != 0;
+}
+
+int main(int argc, char** argv){
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+#endif
+
+    const char* mode = argc > 1 ? argv[1] : "echo";
+    if(strcmp(mode, "close") == 0){
+        return 0;
+    }
+    if(strcmp(mode, "sleep") == 0){
+#ifdef _WIN32
+        Sleep(5000);
+#else
+        sleep(5);
+#endif
+        return 0;
+    }
+    if(strcmp(mode, "linger") == 0){
+#ifdef _WIN32
+        Sleep(5000);
+        return 0;
+#else
+        pid_t child = fork();
+        if(child < 0){
+            return 1;
+        }
+        if(child == 0){
+            setsid();
+            sleep(5);
+            _exit(0);
+        }
+        return 0;
+#endif
+    }
+    if(strcmp(mode, "duplex") == 0 && writeBlock(stderr, 'x', 128 * 1024) != 0){
+        return 1;
+    }
+    if(strcmp(mode, "echo") != 0 && strcmp(mode, "duplex") != 0){
+        return 2;
+    }
+
+    return copyInput();
+}

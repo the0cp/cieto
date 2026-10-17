@@ -23,6 +23,14 @@ fi
 
 export CIETO_EXEC
 
+CIETO_PROCESS_STDIO_CHILD="${CIETO_PROCESS_STDIO_CHILD:-$(dirname "$CIETO_EXEC")/cieto_process_stdio_child}"
+if [ ! -x "$CIETO_PROCESS_STDIO_CHILD" ]; then
+    echo "Error: process stdio test helper not found:"
+    echo "  $CIETO_PROCESS_STDIO_CHILD"
+    exit 1
+fi
+export CIETO_PROCESS_STDIO_CHILD
+
 PASSED=0
 FAILED=0
 TIMEOUTS=0

@@ -18,6 +18,8 @@ typedef struct{
 typedef struct{
     const char* cwd;
     ObjectMap* env;
+    const char* stdinData;
+    size_t stdinLen;
     uint32_t timeoutMs;
 }ProcOpts;
 

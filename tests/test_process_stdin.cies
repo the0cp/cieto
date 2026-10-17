@@ -1,0 +1,54 @@
+import "assert.cies";
+import "os";
+import "process";
+import "time";
+
+var child = os.getenv("CIETO_PROCESS_STDIO_CHILD");
+assert.ok(child != null, "test runner provides process stdio helper");
+
+var binaryInput = "alpha\0beta\n";
+var echoed = process.run({
+    argv = [child, "echo"],
+    stdin = binaryInput
+});
+assert.eq(echoed["code"], 0, "process.run stdin exit code");
+assert.eq(echoed["stdout"], binaryInput, "process.run writes binary-safe stdin");
+
+var emptyInput = process.run({argv = [child, "echo"], stdin = ""});
+assert.eq(emptyInput["stdout"], "", "process.run closes empty stdin");
+
+var inputBuilder = StringBuilder();
+for (var i = 0; i < 32768; i++) {
+    inputBuilder.append("input");
+}
+var largeInput = inputBuilder.string();
+
+var duplex = process.run({
+    argv = [child, "duplex"],
+    stdin = largeInput
+});
+assert.eq(duplex["code"], 0, "process.run duplex exit code");
+assert.eq(duplex["stdout"], largeInput, "process.run writes while reading stdout");
+assert.eq(duplex["stderr"].len(), 128 * 1024, "process.run drains stderr while writing");
+
+var closedInput = process.run({
+    argv = [child, "close"],
+    stdin = largeInput
+});
+assert.eq(closedInput["code"], 0, "process.run accepts an early stdin close");
+
+var inputTimeout = process.run({
+    argv = [child, "sleep"],
+    stdin = largeInput,
+    timeout = 0.1
+});
+assert.eq(inputTimeout["timedOut"], true, "process.run timeout interrupts stdin writing");
+
+var lingerStart = time.steady();
+var lingerTimeout = process.run({
+    argv = [child, "linger"],
+    timeout = 0.1
+});
+var lingerElapsed = time.steady() - lingerStart;
+assert.eq(lingerTimeout["timedOut"], true, "process.run keeps timeout after child exit");
+assert.ok(lingerElapsed < 2, "process.run bounds inherited pipe lifetime");

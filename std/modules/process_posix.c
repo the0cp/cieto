@@ -1,11 +1,13 @@
 #ifndef _WIN32
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/select.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -166,6 +168,54 @@ static ReadRes readReadyFd(int fd, ProcBuffer* buf){
     }
 }
 
+static ssize_t writeInput(int fd, const char* data, size_t len){
+    sigset_t mask;
+    sigset_t oldMask;
+    sigset_t pending;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGPIPE);
+
+    int error = pthread_sigmask(SIG_BLOCK, &mask, &oldMask);
+    if(error != 0){
+        errno = error;
+        return -1;
+    }
+
+    bool hadPending = true;
+    if(sigpending(&pending) == 0){
+        hadPending = sigismember(&pending, SIGPIPE) == 1;
+    }
+
+    ssize_t wrote;
+    do{
+        wrote = write(fd, data, len);
+    }while(wrote < 0 && errno == EINTR);
+
+    int writeError = wrote < 0 ? errno : 0;
+    if(wrote == 0){
+        wrote = -1;
+        writeError = EIO;
+    }
+    if(wrote < 0 && writeError == EPIPE && !hadPending &&
+        sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1){
+        int signal;
+        sigwait(&mask, &signal);
+    }
+
+    int restoreError = pthread_sigmask(SIG_SETMASK, &oldMask, NULL);
+    if(restoreError != 0 && wrote >= 0){
+        wrote = -1;
+        writeError = restoreError;
+    }
+    errno = writeError;
+    return wrote;
+}
+
+static bool setNonBlocking(int fd){
+    int flags = fcntl(fd, F_GETFL);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
 static int procExitCode(int status){
     if(WIFEXITED(status)){
         return WEXITSTATUS(status);
@@ -212,6 +262,7 @@ static bool killProc(pid_t pid){
 static bool collectProc(
     VM* vm,
     pid_t pid,
+    int inFd,
     int outFd,
     int errFd,
     const ProcOpts* opts,
@@ -219,13 +270,17 @@ static bool collectProc(
 ){
     bool ok = true;
     bool reaped = false;
+    bool hasDeadline = opts->timeoutMs > 0;
     int status = 0;
     uint64_t deadline = 0;
 
-    if(opts->timeoutMs > 0){
+    if(hasDeadline){
         if(!monotonicMs(vm, &deadline)){
             killProc(pid);
             waitProc(vm, pid, &status, 0);
+            if(inFd >= 0){
+                close(inFd);
+            }
             close(outFd);
             close(errFd);
             return false;
@@ -233,84 +288,108 @@ static bool collectProc(
         deadline += opts->timeoutMs;
     }
 
-    while(outFd >= 0 || errFd >= 0 || (opts->timeoutMs > 0 && !reaped)){
+    size_t inputOffset = 0;
+    while(inFd >= 0 || outFd >= 0 || errFd >= 0 || (hasDeadline && !reaped)){
         uint64_t remaining = 0;
-        if(opts->timeoutMs > 0 && !reaped){
-            pid_t waited = waitProc(vm, pid, &status, WNOHANG);
-            if(waited < 0){
-                ok = false;
-                break;
-            }
-            if(waited == pid){
-                reaped = true;
-                kill(-pid, SIGKILL);
-            }else{
-                uint64_t now;
-                if(!monotonicMs(vm, &now)){
+        if(hasDeadline){
+            if(!reaped){
+                pid_t waited = waitProc(vm, pid, &status, WNOHANG);
+                if(waited < 0){
                     ok = false;
                     break;
                 }
+                if(waited == pid){
+                    reaped = true;
+                    kill(-pid, SIGKILL);
+                }
+            }
 
-                if(now >= deadline){
+            if(inFd < 0 && outFd < 0 && errFd < 0 && reaped){
+                break;
+            }
+
+            uint64_t now;
+            if(!monotonicMs(vm, &now)){
+                ok = false;
+                break;
+            }
+            if(now >= deadline){
+                if(!res->timedOut && !reaped){
                     if(!killProc(pid)){
                         runtimeError(vm, "process.run could not terminate timed out process: %s.\n", strerror(errno));
                         ok = false;
                         break;
                     }
-                    res->timedOut = true;
                     if(waitProc(vm, pid, &status, 0) < 0){
                         ok = false;
                         break;
                     }
                     reaped = true;
-                }else{
-                    remaining = deadline - now;
                 }
+                res->timedOut = true;
+                if(inFd >= 0){
+                    close(inFd);
+                    inFd = -1;
+                }
+                remaining = 0;
+            }else{
+                remaining = deadline - now;
             }
         }
 
-        if(outFd < 0 && errFd < 0 && reaped){
-            break;
-        }
-
-        fd_set reads;
-        FD_ZERO(&reads);
-
-        int maxFd = -1;
-        if(outFd >= 0){
-            FD_SET(outFd, &reads);
-            maxFd = outFd;
-        }
-        if(errFd >= 0){
-            FD_SET(errFd, &reads);
-            if(errFd > maxFd){
-                maxFd = errFd;
-            }
-        }
-
-        struct timeval wait;
-        struct timeval* waitPtr = NULL;
-        if(opts->timeoutMs > 0 && !reaped){
-            uint64_t waitMs = remaining < 20 ? remaining : 20;
-            wait.tv_sec = (long)(waitMs / 1000);
-            wait.tv_usec = (long)(waitMs % 1000) * 1000;
-            waitPtr = &wait;
-        }
-
-        int ready = select(maxFd + 1, &reads, NULL, NULL, waitPtr);
+        struct pollfd fds[3] = {
+            {inFd, POLLOUT, 0},
+            {outFd, POLLIN, 0},
+            {errFd, POLLIN, 0}
+        };
+        int waitMs = hasDeadline ? (int)(remaining < 20 ? remaining : 20) : -1;
+        int ready = poll(fds, 3, waitMs);
         if(ready < 0){
             if(errno == EINTR){
                 continue;
             }
-            runtimeError(vm, "process.run failed while reading process output: %s.\n", strerror(errno));
+            runtimeError(vm, "process.run failed while communicating with process: %s.\n", strerror(errno));
             ok = false;
             break;
         }
         if(ready == 0){
+            if(res->timedOut){
+                break;
+            }
             continue;
         }
 
-        if(outFd >= 0 && FD_ISSET(outFd, &reads)){
+        if((fds[0].revents | fds[1].revents | fds[2].revents) & POLLNVAL){
+            runtimeError(vm, "process.run encountered an invalid process pipe.\n");
+            ok = false;
+            break;
+        }
+
+        if(inFd >= 0 && (fds[0].revents & (POLLOUT | POLLERR | POLLHUP))){
+            size_t remaining = opts->stdinLen - inputOffset;
+            size_t size = remaining < 64 * 1024 ? remaining : 64 * 1024;
+            ssize_t wrote = writeInput(
+                inFd,
+                opts->stdinData + inputOffset,
+                size
+            );
+            if(wrote > 0){
+                inputOffset += (size_t)wrote;
+                if(inputOffset == opts->stdinLen){
+                    close(inFd);
+                    inFd = -1;
+                }
+            }else if(wrote < 0 && (errno == EPIPE || errno == ECONNRESET)){
+                close(inFd);
+                inFd = -1;
+            }else if(wrote < 0 && errno != EAGAIN && errno != EWOULDBLOCK){
+                runtimeError(vm, "process.run failed while writing stdin: %s.\n", strerror(errno));
+                ok = false;
+                break;
+            }
+        }
+
+        if(outFd >= 0 && (fds[1].revents & (POLLIN | POLLERR | POLLHUP))){
             ReadRes readRes = readReadyFd(outFd, &res->out);
             if(readRes == READ_EOF){
                 close(outFd);
@@ -326,7 +405,7 @@ static bool collectProc(
             }
         }
 
-        if(errFd >= 0 && FD_ISSET(errFd, &reads)){
+        if(errFd >= 0 && (fds[2].revents & (POLLIN | POLLERR | POLLHUP))){
             ReadRes readRes = readReadyFd(errFd, &res->err);
             if(readRes == READ_EOF){
                 close(errFd);
@@ -343,6 +422,9 @@ static bool collectProc(
         }
     }
 
+    if(inFd >= 0){
+        close(inFd);
+    }
     if(outFd >= 0){
         close(outFd);
     }
@@ -379,6 +461,8 @@ bool runProc(
 
     int outPipe[2];
     int errPipe[2];
+    int inPipe[2] = {-1, -1};
+    bool hasInput = opts->stdinData != NULL;
 
     if(pipe(outPipe) != 0){
         envListFree(&env);
@@ -394,6 +478,28 @@ bool runProc(
         return false;
     }
 
+    if(hasInput && pipe(inPipe) != 0){
+        envListFree(&env);
+        close(outPipe[0]);
+        close(outPipe[1]);
+        close(errPipe[0]);
+        close(errPipe[1]);
+        runtimeError(vm, "process.run could not create stdin pipe: %s.\n", strerror(errno));
+        return false;
+    }
+
+    if(hasInput && !setNonBlocking(inPipe[1])){
+        envListFree(&env);
+        close(outPipe[0]);
+        close(outPipe[1]);
+        close(errPipe[0]);
+        close(errPipe[1]);
+        close(inPipe[0]);
+        close(inPipe[1]);
+        runtimeError(vm, "process.run could not configure stdin pipe: %s.\n", strerror(errno));
+        return false;
+    }
+
     pid_t pid = fork();
     if(pid < 0){
         envListFree(&env);
@@ -401,19 +507,28 @@ bool runProc(
         close(outPipe[1]);
         close(errPipe[0]);
         close(errPipe[1]);
+        if(hasInput){
+            close(inPipe[0]);
+            close(inPipe[1]);
+        }
         runtimeError(vm, "process.run could not fork: %s.\n", strerror(errno));
         return false;
     }
 
     if(pid == 0){
-        if(dup2(outPipe[1], STDOUT_FILENO) < 0 ||
+        if((hasInput && dup2(inPipe[0], STDIN_FILENO) < 0) ||
+            dup2(outPipe[1], STDOUT_FILENO) < 0 ||
             dup2(errPipe[1], STDERR_FILENO) < 0){
-            const char msg[] = "process.run: failed to redirect process output\n";
+            const char msg[] = "process.run: failed to redirect process streams\n";
             writeChildErr(errPipe[1], msg, sizeof(msg) - 1);
             close(outPipe[0]);
             close(outPipe[1]);
             close(errPipe[0]);
             close(errPipe[1]);
+            if(hasInput){
+                close(inPipe[0]);
+                close(inPipe[1]);
+            }
             _exit(126);
         }
 
@@ -421,6 +536,10 @@ bool runProc(
         close(outPipe[1]);
         close(errPipe[0]);
         close(errPipe[1]);
+        if(hasInput){
+            close(inPipe[0]);
+            close(inPipe[1]);
+        }
 
         if(opts->timeoutMs > 0 && setpgid(0, 0) != 0){
             const char msg[] = "process.run: failed to create process group\n";
@@ -446,12 +565,19 @@ bool runProc(
     envListFree(&env);
     close(outPipe[1]);
     close(errPipe[1]);
+    if(hasInput){
+        close(inPipe[0]);
+        if(opts->stdinLen == 0){
+            close(inPipe[1]);
+            inPipe[1] = -1;
+        }
+    }
 
     if(opts->timeoutMs > 0){
         setpgid(pid, pid);
     }
 
-    return collectProc(vm, pid, outPipe[0], errPipe[0], opts, res);
+    return collectProc(vm, pid, inPipe[1], outPipe[0], errPipe[0], opts, res);
 }
 
 #endif
