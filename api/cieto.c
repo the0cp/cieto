@@ -24,6 +24,8 @@ static CieStatus mapInterpreterStatus(InterpreterStatus status){
             return CIE_STATUS_COMPILE_ERROR;
         case VM_RUNTIME_ERROR:
             return CIE_STATUS_RUNTIME_ERROR;
+        case VM_OUT_OF_MEMORY:
+            return CIE_STATUS_OUT_OF_MEMORY;
     }
 
     return CIE_STATUS_RUNTIME_ERROR;
@@ -158,7 +160,11 @@ CieVM* cie_vm_create(void){
         return NULL;
     }
 
-    initVM(vm, 0, NULL);
+    if(!initVM(vm, 0, NULL)){
+        freeVM(vm);
+        free(vm);
+        return NULL;
+    }
 
     /*
      * A script embedded must not be allowed to terminate host process through os.exit().
@@ -186,6 +192,10 @@ CieStatus cie_vm_eval(
 ){
     if(vm == NULL || source == NULL){
         return CIE_STATUS_INVALID_ARGUMENT;
+    }
+
+    if(vm->errorStatus == VM_OUT_OF_MEMORY){
+        return CIE_STATUS_OUT_OF_MEMORY;
     }
 
     if(source_name == NULL){
@@ -349,7 +359,27 @@ CieStatus cie_vm_register_native(CieVM* vm, const char* name, CieNativeFunc func
         return CIE_STATUS_INVALID_ARGUMENT;
     }
 
-    ObjectString* key = copyString(vm, name, (int)strlen(name));
+    if(vm->errorStatus == VM_OUT_OF_MEMORY){
+        return CIE_STATUS_OUT_OF_MEMORY;
+    }
+
+    size_t nameLength = strlen(name);
+    if(nameLength > INT_MAX){
+        return setApiError(vm, CIE_STATUS_INVALID_ARGUMENT, "Cieto function name is too long.");
+    }
+
+    jmp_buf errorTarget;
+    jmp_buf* previousTarget = vm->errorTarget;
+    vm->errorTarget = &errorTarget;
+
+    if(setjmp(errorTarget) != 0){
+        CieStatus status = mapInterpreterStatus(vm->errorStatus);
+        vm->errorTarget = previousTarget;
+        recover(vm);
+        return status;
+    }
+
+    ObjectString* key = copyString(vm, name, (int)nameLength);
 
     //Root the key while the function object and global table may allocate.
     push(vm, OBJECT_VAL(key));
@@ -362,6 +392,8 @@ CieStatus cie_vm_register_native(CieVM* vm, const char* name, CieNativeFunc func
 
     pop(vm);
     pop(vm);
+
+    vm->errorTarget = previousTarget;
 
     if(!success){
         return CIE_STATUS_RUNTIME_ERROR;
@@ -381,6 +413,10 @@ CieStatus cie_vm_call(
         return CIE_STATUS_INVALID_ARGUMENT;
     }
 
+    if(vm->errorStatus == VM_OUT_OF_MEMORY){
+        return CIE_STATUS_OUT_OF_MEMORY;
+    }
+
     if(argCount > 0 && args == NULL){
         return CIE_STATUS_INVALID_ARGUMENT;
     }
@@ -395,19 +431,8 @@ CieStatus cie_vm_call(
         return setApiError(vm, CIE_STATUS_INVALID_ARGUMENT, "Cieto function name is too long.");
     }
 
-    vm->lastError[0] = '\0';
-
-    ObjectString* key = copyString(vm, name, (int)nameLength);
-    push(vm, OBJECT_VAL(key));
-
-    Value callee;
-    bool found = globalGetName(&vm->globals, key, &callee);
-
-    pop(vm);
-
-    if(!found){
-        snprintf(vm->lastError, sizeof(vm->lastError), "Global function '%s' is not defined.", name);
-        return CIE_STATUS_RUNTIME_ERROR;
+    if((size_t)argCount + 1 > STACK_MAX){
+        return setApiError(vm, CIE_STATUS_RUNTIME_ERROR, "Stack overflow.");
     }
 
     Value* internalArgs = NULL;
@@ -427,9 +452,39 @@ CieStatus cie_vm_call(
         }
     }
 
+    vm->lastError[0] = '\0';
+
+    jmp_buf errorTarget;
+    jmp_buf* previousTarget = vm->errorTarget;
+    vm->errorTarget = &errorTarget;
+
+    if(setjmp(errorTarget) != 0){
+        CieStatus status = mapInterpreterStatus(vm->errorStatus);
+        vm->errorTarget = previousTarget;
+        free(internalArgs);
+        recover(vm);
+        return status;
+    }
+
+    ObjectString* key = copyString(vm, name, (int)nameLength);
+    push(vm, OBJECT_VAL(key));
+
+    Value callee;
+    bool found = globalGetName(&vm->globals, key, &callee);
+
+    pop(vm);
+
+    if(!found){
+        vm->errorTarget = previousTarget;
+        free(internalArgs);
+        snprintf(vm->lastError, sizeof(vm->lastError), "Global function '%s' is not defined.", name);
+        return CIE_STATUS_RUNTIME_ERROR;
+    }
+
     Value internalResult = NULL_VAL;
     InterpreterStatus status = vmCallValue(vm, callee, argCount, internalArgs, &internalResult);
 
+    vm->errorTarget = previousTarget;
     free(internalArgs);
 
     if(status != VM_OK){

@@ -1,6 +1,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <errno.h>
 
 #include "module_loader.h"
 #include "object.h"
@@ -313,11 +314,16 @@ static InterpreterStatus loadScriptModule(
         return VM_OK;
     }
 
-    char* source = readScript(spec->chars);
-    if(source == NULL){
-        runtimeError(vm, "Failed to read module file '%s'.", spec->chars);
+    char* source;
+    int error = readScript(spec->chars, &source);
+    if(error != 0){
+        if(error == ENOMEM){
+            raiseVMError(vm, VM_OUT_OF_MEMORY, "Out of memory while reading module.");
+        }
+
+        runtimeError(vm, "Could not read module '%s': %s.", spec->chars, strerror(error));
         pop(vm);    // spec
-        return VM_COMPILE_ERROR;
+        return VM_RUNTIME_ERROR;
     }
 
     ObjectString* moduleName = getModuleName(vm, spec->chars);

@@ -44,7 +44,11 @@ int main(int argc, const char* argv[]){
     VM vm;
 
     if(argc == 1){
-        initVM(&vm, 0, NULL);
+        if(!initVM(&vm, 0, NULL)){
+            freeVM(&vm);
+            return EXIT_FAILURE;
+        }
+        
         repl(&vm);
     }else{
         int scriptArgsSt = 1;
@@ -73,7 +77,10 @@ int main(int argc, const char* argv[]){
                 return 64;
             }
 
-            initVM(&vm, 0, NULL);
+            if(!initVM(&vm, 0, NULL)){
+                freeVM(&vm);
+                return EXIT_FAILURE;
+            }
 
             int status = dumpScriptWithOpts(&vm, argv[scriptArgsSt], noOpt ? &opts : NULL);
 
@@ -96,8 +103,15 @@ int main(int argc, const char* argv[]){
             return 64;
         }
 
-        initVM(&vm, argc - scriptArgsSt, argv + scriptArgsSt);
-        runScriptWithOpts(&vm, argv[scriptArgsSt], noOpt ? &opts : NULL);
+        if(!initVM(&vm, argc - scriptArgsSt, argv + scriptArgsSt)){
+            freeVM(&vm);
+            return EXIT_FAILURE;
+        }
+
+        int status = runScriptWithOpts(&vm, argv[scriptArgsSt], noOpt ? &opts : NULL);
+
+        freeVM(&vm);
+        return status;
     }
     
     freeVM(&vm);

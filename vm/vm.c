@@ -104,13 +104,14 @@ void recover(VM* vm){
     vm->frameCount = 0;
     vm->pendingInvokeCnt = 0;
     vm->openUpvalues = NULL;
+    vm->compiler = NULL;
     vm->globalCnt = 0;
     vm->curGlobal = &vm->globals;
     vm->globalStack[0] = vm->curGlobal;
     vm->hadRuntimeError = false;
 }
 
-void initVM(VM* vm, int argc, const char* argv[]){
+bool initVM(VM* vm, int argc, const char* argv[]){
     resetStack(vm);
     vm->objects = NULL;
     vm->openUpvalues = NULL;
@@ -143,14 +144,14 @@ void initVM(VM* vm, int argc, const char* argv[]){
     initGC(vm);
 
     vm->compiler = NULL;
-
     vm->initString = NULL;
-    vm->initString = copyString(vm, "init", 4);
 
     vm->argc = argc;
     vm->argv = argv;
 
     vm->hadRuntimeError = false;
+    vm->errorTarget = NULL;
+    vm->errorStatus = VM_OK;
 
     /*
      * initVM() is also used directly by the CLI. The embedding API overrides this after initialization.
@@ -164,7 +165,18 @@ void initVM(VM* vm, int argc, const char* argv[]){
     vm->errOutput.write = defaultEWrite;
     vm->errOutput.userData = NULL;
 
+    jmp_buf errorTarget;
+    vm->errorTarget = &errorTarget;
+
+    if(setjmp(errorTarget) != 0){
+        vm->errorTarget = NULL;
+        return false;
+    }
+
+    vm->initString = copyString(vm, "init", 4);
     registerPrelude(vm, &vm->globals);
+    vm->errorTarget = NULL;
+    return true;
 }
 
 void freeVM(VM* vm){
@@ -186,8 +198,7 @@ void freeVM(VM* vm){
 
 void push(VM* vm, Value value){
     if(vm->stackTop - vm->stack >= STACK_MAX){
-        runtimeError(vm, "Stack overflow");
-        exit(EXIT_FAILURE);
+        raiseVMError(vm, VM_RUNTIME_ERROR, "Stack overflow.");
     }
     *vm->stackTop++ = value;
 }
@@ -199,8 +210,7 @@ Value pop(VM* vm){
 
 Value peek(VM* vm, int distance){
     if(vm->stackTop - vm->stack - 1 - distance < 0){
-        runtimeError(vm, "Stack underflow");
-        exit(EXIT_FAILURE);
+        raiseVMError(vm, VM_RUNTIME_ERROR, "Stack underflow.");
     }
     return vm->stackTop[-1 - distance];
 }
@@ -271,13 +281,24 @@ InterpreterStatus interpretWithOpts(VM* vm, const char* code, const char* srcNam
     vm->lastError[0] = '\0';
 
     Value* stackBase = vm->stackTop;
+    jmp_buf errorTarget;
+    jmp_buf* previousTarget = vm->errorTarget;
+    vm->errorTarget = &errorTarget;
+
+    InterpreterStatus status;
+    if(setjmp(errorTarget) != 0){
+        status = vm->errorStatus;
+        goto done;
+    }
+
     ObjectFunc* func = compileWithOpts(vm, code, srcName, opts);
 
     if(func == NULL){
         if(vm->lastError[0] == '\0'){
             snprintf(vm->lastError, sizeof(vm->lastError), "Compilation failed.");
         }
-        return VM_COMPILE_ERROR;
+        status = VM_COMPILE_ERROR;
+        goto done;
     }
 
     push(vm, OBJECT_VAL(func));
@@ -287,13 +308,16 @@ InterpreterStatus interpretWithOpts(VM* vm, const char* code, const char* srcNam
     push(vm, OBJECT_VAL(closure));
 
     if(!call(vm, closure, 0, vm->stackTop)){
-        recover(vm);
-        return VM_RUNTIME_ERROR;
+        status = VM_RUNTIME_ERROR;
+        goto done;
     }
 
-    InterpreterStatus status = run(vm);
+    status = run(vm);
 
-    if(status == VM_RUNTIME_ERROR){
+done:
+    vm->errorTarget = previousTarget;
+
+    if(status != VM_OK){
         recover(vm);
     }else{
         vm->stackTop = stackBase;
@@ -1185,9 +1209,10 @@ static InterpreterStatus run(VM* vm){
             frame->closure->func->srcName->chars : 
             NULL;
 
-        if(importModule(vm, spec, requester, &result) != VM_OK){
-            runtimeError(vm, "Failed to import module '%s'.", spec->chars);
-            return VM_RUNTIME_ERROR;
+        InterpreterStatus importStatus = importModule(vm, spec, requester, &result);
+
+        if(importStatus != VM_OK){
+            return importStatus;
         }
 
         R(a) = OBJECT_VAL(result.module);
@@ -1879,4 +1904,16 @@ void runtimeError(VM* vm, const char* format, ...){
     #endif
     
     vm->hadRuntimeError = true;
+}
+
+_Noreturn void raiseVMError(VM* vm, InterpreterStatus status, const char* message){
+    runtimeError(vm, "%s", message);
+    vm->errorStatus = status;
+
+    if(vm->errorTarget != NULL){
+        longjmp(*vm->errorTarget, 1);
+    }
+
+    // Any VM entry point that can allocate or push must install an error target
+    abort();
 }

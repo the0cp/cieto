@@ -70,6 +70,8 @@ void cie_vm_destroy(CieVM* vm);
 /*
  * Compiles and executes a null-terminated Cieto source string.
  * source_name is used in diagnostics. It may be NULL, in which case "<embedded>" is used.
+ * VM allocation failures are reported as CIE_STATUS_OUT_OF_MEMORY.
+ * After that status, the VM may be destroyed but must not be used for further execution.
 */
 CieStatus cie_vm_eval(
     CieVM* vm,

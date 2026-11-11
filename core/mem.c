@@ -271,7 +271,10 @@ void* reallocate(VM* vm, void* ptr, size_t oldSize, size_t newSize){
 
     void* newPtr = realloc(ptr, newSize);
     if(newPtr == NULL){
-        exit(EXIT_FAILURE);
+        vm->bytesAllocated = newSize >= oldSize
+            ? vm->bytesAllocated - (newSize - oldSize)
+            : vm->bytesAllocated + (oldSize - newSize);
+        raiseVMError(vm, VM_OUT_OF_MEMORY, "Out of memory.");
     }
     return newPtr;
 }

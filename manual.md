@@ -1345,7 +1345,7 @@ The returned error pointer is owned by the VM. It must not be freed and remains 
 
 ### Host safety
 
-VMs created by `cie_vm_create()` are embedding-oriented. Script code cannot terminate the host process through `os.exit()`; this produces a normal Cieto runtime error instead. This keeps embedded scripts inside the host application's error boundary.
+VMs created by `cie_vm_create()` are embedding-oriented. Script code cannot terminate the host process through `os.exit()`; this produces a normal Cieto runtime error instead.
 
 ### Building against an installed Cieto
 

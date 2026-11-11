@@ -198,7 +198,7 @@ The embedding API currently supports these core operations:
 - `cie_vm_register_native()` for exposing C functions to Cieto
 - `cie_vm_call()` for calling global Cieto functions from C
 - `cie_vm_set_output()` and `cie_vm_set_error_output()` for capturing `print` output and runtime error output
-- `cie_vm_last_error()` for reading the latest compile or runtime error
+- `cie_vm_last_error()` for reading the latest compile, runtime, or allocation error
 
 More complete examples are in `examples/embedding/`.
 

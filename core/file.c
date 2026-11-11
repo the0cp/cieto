@@ -4,6 +4,9 @@
 #include "chunk.h"
 #include "debug.h"
 
+#include <errno.h>
+#include <stdint.h>
+
 static bool endsWith(const char* str, const char* suffix){
     if(!str || !suffix) return false;
     size_t str_len = strlen(str);
@@ -12,50 +15,116 @@ static bool endsWith(const char* str, const char* suffix){
     return strncmp(str+str_len-suffix_len, suffix, suffix_len) == 0;
 }
 
-char* readScript(const char* path){
+int readScript(const char* path, char** source){
+    if(path == NULL || source == NULL){
+        return EINVAL;
+    }
+
+    *source = NULL;
+
     FILE* file = fopen(path, "rb");
-    if(!file){
-        fprintf(stderr, "Could not open file %s\n", path);
-        exit(EXIT_FAILURE);
+    if(file == NULL){
+        return errno != 0 ? errno : EIO;
     }
-    fseek(file, 0L, SEEK_END);
-    size_t size = ftell(file);
-    rewind(file);
 
-    char* content = malloc(size + 1);
-    if(!content){
-        fprintf(stderr, "Could not allocate memory for file content\n");
+    if(fseek(file, 0L, SEEK_END) != 0){
+        int error = errno != 0 ? errno : EIO;
         fclose(file);
-        exit(EXIT_FAILURE);
+        return error;
     }
-    content[fread(content, 1, size, file)] = '\0';
+
+    long end = ftell(file);
+    if(end < 0 || (uintmax_t)end > SIZE_MAX - 1){
+        int error = end < 0 && errno != 0 ? errno : EFBIG;
+        fclose(file);
+        return error;
+    }
+
+    if(fseek(file, 0L, SEEK_SET) != 0){
+        int error = errno != 0 ? errno : EIO;
+        fclose(file);
+        return error;
+    }
+
+    size_t size = (size_t)end;
+    char* content = malloc(size + 1);
+    if(content == NULL){
+        fclose(file);
+        return ENOMEM;
+    }
+
+    size_t read = fread(content, 1, size, file);
+    if(read != size){
+        int error = ferror(file) && errno != 0 ? errno : EIO;
+        free(content);
+        fclose(file);
+        return error;
+    }
+
+    content[size] = '\0';
     fclose(file);
-    return content;
+    *source = content;
+    return 0;
 }
 
-void runScript(VM* vm, const char* path) {
-    runScriptWithOpts(vm, path, NULL);
+static ObjectFunc* compileSource(
+    VM* vm,
+    const char* source,
+    const char* path,
+    const CompileOpts* opts,
+    InterpreterStatus* status
+){
+    jmp_buf errorTarget;
+    jmp_buf* previousTarget = vm->errorTarget;
+    vm->errorTarget = &errorTarget;
+
+    if(setjmp(errorTarget) != 0){
+        *status = vm->errorStatus;
+        vm->errorTarget = previousTarget;
+        recover(vm);
+        return NULL;
+    }
+
+    ObjectFunc* func = compileWithOpts(vm, source, path, opts);
+    vm->errorTarget = previousTarget;
+    *status = func != NULL ? VM_OK : VM_COMPILE_ERROR;
+    return func;
 }
 
-void runScriptWithOpts(VM* vm, const char* path, const CompileOpts* opts) {
-    char* content = readScript(path);
+int runScript(VM* vm, const char* path) {
+    return runScriptWithOpts(vm, path, NULL);
+}
+
+int runScriptWithOpts(VM* vm, const char* path, const CompileOpts* opts) {
+    char* content;
+    int error = readScript(path, &content);
+    if(error != 0){
+        fprintf(stderr, "Could not read file '%s': %s.\n", path, strerror(error));
+        return EXIT_FAILURE;
+    }
+
     InterpreterStatus status = interpretWithOpts(vm, content, path, opts);
     free(content);
-
-    if(status == VM_COMPILE_ERROR) exit(EXIT_FAILURE);
-    if(status == VM_RUNTIME_ERROR) exit(EXIT_FAILURE);
+    return status == VM_OK ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-void buildScript(VM* vm, const char* path){
-    char* source = readScript(path);
+int buildScript(VM* vm, const char* path){
+    char* source;
+    int error = readScript(path, &source);
+    if(error != 0){
+        fprintf(stderr, "Could not read file '%s': %s.\n", path, strerror(error));
+        return EXIT_FAILURE;
+    }
 
     Chunk chunk;
     initChunk(&chunk);
 
-    ObjectFunc* func = compile(vm, source, path);
+    InterpreterStatus status;
+    ObjectFunc* func = compileSource(vm, source, path, NULL, &status);
     if(func == NULL){
         free(source);
-        exit(65);
+        freeChunk(vm, &chunk);
+        return status == VM_COMPILE_ERROR ? 65 : EXIT_FAILURE;
     }
 
     char outputPath[1024];
@@ -75,7 +144,7 @@ void buildScript(VM* vm, const char* path){
         fprintf(stderr, "Error: Could not generate output path");
         free(source);
         freeChunk(vm, &chunk);
-        exit(70);
+        return 70;
     }
 
     printf("Compiling %s to %s...\n", path, outputPath);
@@ -85,6 +154,7 @@ void buildScript(VM* vm, const char* path){
     free(source);
     freeChunk(vm, &chunk);
     printf("Compilation successful.\n");
+    return 0;
 }
 
 int dumpScript(VM* vm, const char* path){
@@ -92,14 +162,20 @@ int dumpScript(VM* vm, const char* path){
 }
 
 int dumpScriptWithOpts(VM* vm, const char* path, const CompileOpts* opts){
-    char* source = readScript(path);
+    char* source;
+    int error = readScript(path, &source);
+    if(error != 0){
+        fprintf(stderr, "Could not read file '%s': %s.\n", path, strerror(error));
+        return EXIT_FAILURE;
+    }
 
-    ObjectFunc* func = compileWithOpts(vm, source, path, opts);
+    InterpreterStatus status;
+    ObjectFunc* func = compileSource(vm, source, path, opts, &status);
 
     free(source);
 
     if(func == NULL){
-        return 65;
+        return status == VM_COMPILE_ERROR ? 65 : EXIT_FAILURE;
     }
 
     dasmFunction(func, vm->curGlobal);

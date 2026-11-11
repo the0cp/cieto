@@ -8,12 +8,20 @@
 #include "global_env.h"
 #include "writer.h"
 
+#include <setjmp.h>
 #include <stddef.h>
 
 typedef struct Chunk Chunk;
 typedef struct Object Object;
 typedef struct Compiler Compiler;
 typedef struct GCPolicy GCPolicy;
+
+typedef enum{
+    VM_OK,
+    VM_COMPILE_ERROR,
+    VM_RUNTIME_ERROR,
+    VM_OUT_OF_MEMORY
+}InterpreterStatus;
 
 #define FRAMES_MAX 64
 #define STACK_MAX (FRAMES_MAX * 256)
@@ -98,6 +106,10 @@ typedef struct VM{
 
     bool hadRuntimeError;
 
+    /* Recovery point for failures that cannot be threaded through every VM helper. */
+    jmp_buf* errorTarget;
+    InterpreterStatus errorStatus;
+
     /*
      * Whether script code may terminate the host process through os.exit().
      * The CLI enables this to preserve its existing behavior.
@@ -115,13 +127,7 @@ typedef struct VM{
     Writer errOutput;
 }VM;
 
-typedef enum{
-    VM_OK,
-    VM_COMPILE_ERROR,
-    VM_RUNTIME_ERROR
-}InterpreterStatus;
-
-void initVM(VM* vm, int argc, const char* argv[]);
+bool initVM(VM* vm, int argc, const char* argv[]);
 void freeVM(VM* vm);
 void resetStack(VM* vm);
 void recover(VM* vm);
@@ -150,5 +156,6 @@ void vmWriteError(VM* vm, const char* text, size_t length);
 void vmWriteErrorCString(VM* vm, const char* text);
 
 void runtimeError(VM* vm, const char* format, ...);
+_Noreturn void raiseVMError(VM* vm, InterpreterStatus status, const char* message);
 
 #endif // CIETO_VM_H

@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <cieto.h>
@@ -165,6 +166,48 @@ static int runTest(CieVM* vm) {
     }
 
     printf("VM recovered after failed call: %.14g\n", result.as.number);
+
+    status = cie_vm_eval(
+        vm,
+        "import \"cieto_missing_module_63d8c5f1.cies\";\n",
+        "missing_import.cies"
+    );
+    error = cie_vm_last_error(vm);
+
+    if(status != CIE_STATUS_RUNTIME_ERROR || error == NULL ||
+       strstr(error, "cieto_missing_module_63d8c5f1.cies") == NULL){
+        fprintf(stderr, "Unexpected missing-module result: %s\n",
+                error != NULL ? error : cie_status_string(status));
+        return 1;
+    }
+
+    enum { TOO_MANY_ARGS = 20000 };
+    CieValue* manyArgs = malloc(sizeof(*manyArgs) * TOO_MANY_ARGS);
+    if(manyArgs == NULL){
+        fprintf(stderr, "Could not allocate stack-overflow test arguments.\n");
+        return 1;
+    }
+
+    for(int i = 0; i < TOO_MANY_ARGS; i++){
+        manyArgs[i] = cie_value_null();
+    }
+
+    status = cie_vm_call(vm, "add", TOO_MANY_ARGS, manyArgs, &result);
+    free(manyArgs);
+    error = cie_vm_last_error(vm);
+
+    if(status != CIE_STATUS_RUNTIME_ERROR || error == NULL ||
+       strstr(error, "Stack overflow") == NULL){
+        fprintf(stderr, "Unexpected stack-overflow result: %s\n",
+                error != NULL ? error : cie_status_string(status));
+        return 1;
+    }
+
+    status = cie_vm_call(vm, "add", 2, addArgs, &result);
+    if(status != CIE_STATUS_OK || result.type != CIE_VALUE_NUMBER ||
+       result.as.number != 42.0){
+        return reportFailure(vm, "Calling add after VM recovery", status);
+    }
 
     const struct {
         const char* source;
