@@ -185,6 +185,8 @@ void markArray(VM* vm, ValueArray* array){
 }
 
 static void markRoots(VM* vm){
+    markValue(vm, vm->apiResult);
+
     for(Value* slot = vm->stack; slot < vm->stackTop; slot++){
         markValue(vm, *slot);
     }

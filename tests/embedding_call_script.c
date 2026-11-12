@@ -51,6 +51,18 @@ static int runTest(CieVM* vm) {
         "    return hostAdd(a, b) * 2;\n"
         "}\n"
         "\n"
+        "func echoString(value) {\n"
+        "    return value;\n"
+        "}\n"
+        "\n"
+        "func firstString(first, second) {\n"
+        "    return first;\n"
+        "}\n"
+        "\n"
+        "func returnList() {\n"
+        "    return [1, 2, 3];\n"
+        "}\n"
+        "\n"
         "func failCall() {\n"
         "    return hostAdd(\"invalid\", 1);\n"
         "}\n"
@@ -99,6 +111,89 @@ static int runTest(CieVM* vm) {
     }
 
     printf("C -> Cieto -> C result: %.14g\n", result.as.number);
+
+    const char stringBytes[] = {'C', 'i', 'e', '\0', 't', 'o'};
+    CieValue stringArg = cie_value_string(stringBytes, sizeof(stringBytes));
+    CieValue stringResult;
+    status = cie_vm_call(vm, "echoString", 1, &stringArg, &stringResult);
+
+    if(status != CIE_STATUS_OK){
+        return reportFailure(vm, "Calling echoString", status);
+    }
+
+    if(stringResult.type != CIE_VALUE_STRING ||
+       stringResult.as.string.length != sizeof(stringBytes) ||
+       memcmp(stringResult.as.string.data, stringBytes, sizeof(stringBytes)) != 0){
+        fprintf(stderr, "String argument or result did not preserve its bytes.\n");
+        return 1;
+    }
+
+    status = cie_vm_eval(vm, "import \"gc\"; gc.collect();\n", "embedding_result_gc.cies");
+
+    if(status != CIE_STATUS_OK ||
+       memcmp(stringResult.as.string.data, stringBytes, sizeof(stringBytes)) != 0){
+        fprintf(stderr, "Borrowed string result did not survive garbage collection.\n");
+        return 1;
+    }
+
+    CieValue emptyString = cie_value_string(NULL, 0);
+    status = cie_vm_call(vm, "echoString", 1, &emptyString, &stringResult);
+
+    if(status != CIE_STATUS_OK ||
+       stringResult.type != CIE_VALUE_STRING ||
+       stringResult.as.string.length != 0){
+        fprintf(stderr, "Empty string argument was not accepted.\n");
+        return 1;
+    }
+
+    CieValue invalidString = cie_value_string(NULL, 1);
+    status = cie_vm_call(vm, "echoString", 1, &invalidString, &result);
+
+    if(status != CIE_STATUS_INVALID_ARGUMENT){
+        fprintf(stderr, "Expected a null string argument to be rejected.\n");
+        return 1;
+    }
+
+    status = cie_vm_call(vm, "returnList", 0, NULL, &result);
+
+    if(status != CIE_STATUS_UNSUPPORTED_TYPE || result.type != CIE_VALUE_OTHER){
+        fprintf(stderr, "Expected collection results to remain unsupported.\n");
+        return 1;
+    }
+
+    const size_t largeLength = 6 * 1024 * 1024;
+    char* firstLarge = malloc(largeLength);
+    char* secondLarge = malloc(largeLength);
+
+    if(firstLarge == NULL || secondLarge == NULL){
+        free(firstLarge);
+        free(secondLarge);
+        fprintf(stderr, "Could not allocate GC rooting test strings.\n");
+        return 1;
+    }
+
+    memset(firstLarge, 'a', largeLength);
+    memset(secondLarge, 'b', largeLength);
+    firstLarge[largeLength - 1] = 'x';
+
+    CieValue largeArgs[] = {
+        cie_value_string(firstLarge, largeLength),
+        cie_value_string(secondLarge, largeLength)
+    };
+    CieValue largeResult = cie_value_null();
+    status = cie_vm_call(vm, "firstString", 2, largeArgs, &largeResult);
+
+    if(status != CIE_STATUS_OK ||
+       largeResult.type != CIE_VALUE_STRING ||
+       largeResult.as.string.length != largeLength ||
+       memcmp(largeResult.as.string.data, firstLarge, largeLength) != 0){
+        free(firstLarge);
+        free(secondLarge);
+        return reportFailure(vm, "Calling firstString under GC pressure", status);
+    }
+
+    free(firstLarge);
+    free(secondLarge);
 
     status = cie_vm_call(vm, "missingFunction", 0, NULL, &result);
 

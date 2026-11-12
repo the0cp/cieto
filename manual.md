@@ -1281,7 +1281,22 @@ CieValue result;
 CieStatus status = cie_vm_call(vm, "add", 2, args, &result);
 ```
 
-The initial public `CieValue` API supports `null`, `bool`, and `number` for C-to-Cieto calls and return values. String arguments can be read inside native callbacks, and strings can be returned from native callbacks to Cieto, but persistent public string ownership for `cie_vm_call()` results should be handled by a future API.
+`CieValue` supports `null`, `bool`, `number`, and string values. Cieto does not take ownership of a string argument. `cie_vm_call()` copies its bytes into the VM before executing the function:
+
+```c
+CieValue arg = cie_value_string("hello", 5);
+CieValue result;
+
+CieStatus status = cie_vm_call(vm, "echo", 1, &arg, &result);
+
+if(status == CIE_STATUS_OK && result.type == CIE_VALUE_STRING){
+    fwrite(result.as.string.data, 1, result.as.string.length, stdout);
+}
+```
+
+For a string result, `data` points to memory owned by the VM, so there is nothing to free. The pointer remains valid until the next `cie_vm_call()` on the same VM begins or the VM is destroyed. Copy the bytes into host-owned storage when they must live longer. Lengths are explicit, so strings may contain embedded null bytes.
+
+Lists, maps, instances, and other object values are not yet part of the public value ABI. Returning one through `cie_vm_call()` produces `CIE_STATUS_UNSUPPORTED_TYPE`.
 
 ### Registering C functions
 

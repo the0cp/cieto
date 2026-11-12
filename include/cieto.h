@@ -24,12 +24,18 @@ typedef enum CieValueType{
     CIE_VALUE_OTHER
 } CieValueType;
 
+typedef struct CieString{
+    const char* data;
+    size_t length;
+} CieString;
+
 typedef struct CieValue{
     CieValueType type;
 
     union{
         bool boolean;
         double number;
+        CieString string;
     }as;
 } CieValue;
 
@@ -52,6 +58,14 @@ typedef enum CieStatus{
 CieValue cie_value_null(void);
 CieValue cie_value_bool(bool value);
 CieValue cie_value_number(double value);
+
+/*
+ * Creates a string argument without taking ownership of data. cie_vm_call()
+ * copies the bytes into the VM, so data only needs to remain valid until that
+ * call returns. A NULL pointer is accepted only when length is zero. Embedded
+ * null bytes are supported.
+ */
+CieValue cie_value_string(const char* data, size_t length);
 
 /*
  * Creates a new Cieto virtual machine.

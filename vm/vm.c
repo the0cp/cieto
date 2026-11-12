@@ -113,6 +113,7 @@ void recover(VM* vm){
 
 bool initVM(VM* vm, int argc, const char* argv[]){
     resetStack(vm);
+    vm->apiResult = NULL_VAL;
     vm->objects = NULL;
     vm->openUpvalues = NULL;
     vm->frameCount = 0;

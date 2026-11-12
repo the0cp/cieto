@@ -106,6 +106,9 @@ typedef struct VM{
 
     bool hadRuntimeError;
 
+    /* Keeps a string returned by cie_vm_call() alive until the next call. */
+    Value apiResult;
+
     /* Recovery point for failures that cannot be threaded through every VM helper. */
     jmp_buf* errorTarget;
     InterpreterStatus errorStatus;
