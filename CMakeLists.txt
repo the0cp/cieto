@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Cieto VERSION 0.3.0 LANGUAGES C)
+project(Cieto VERSION 0.4.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 

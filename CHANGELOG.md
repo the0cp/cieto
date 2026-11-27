@@ -1,0 +1,42 @@
+# Changelog
+
+This file records user-visible changes to Cieto.
+
+## 0.4.0 - 2026-11-27
+
+### Breaking changes
+
+- `print` is now a regular prelude function. Replace `print value;` with
+  `print(value);`.
+- The public `CieValue` layout now includes string values. Applications that
+  link against the embedding API must be rebuilt against the 0.4.0 headers.
+
+### Added
+
+- `process.run()` accepts binary-safe string `stdin` and closes the input pipe
+  after all bytes are written.
+- `process.run()` supports independent `stdout` and `stderr` modes:
+  `"capture"`, `"inherit"`, and `"discard"`.
+- The embedding API accepts string arguments and exposes VM-managed string
+  results with explicit lengths.
+
+### Changed
+
+- Process timeouts continue to terminate the managed Windows Job or POSIX
+  process group while stdin and captured output are active.
+- Script tests run directly through CTest in both optimized and non-optimized
+  modes.
+
+### Fixed
+
+- Embedded VMs report host-visible failures without allowing script execution
+  to terminate the host process.
+- Process stream setup now handles closed POSIX standard descriptors and
+  missing Windows standard handles without corrupting resource ownership.
+- Process launch errors follow the configured stderr mode consistently on
+  Windows and POSIX.
+
+## 0.3.0 - 2026-09-27
+
+- Added fixed class field layouts and cached method dispatch.
+- Improved string concatenation and added `StringBuilder`.
