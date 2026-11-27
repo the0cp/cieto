@@ -31,6 +31,46 @@ assert.eq(duplex["code"], 0, "process.run duplex exit code");
 assert.eq(duplex["stdout"], largeInput, "process.run writes while reading stdout");
 assert.eq(duplex["stderr"].len(), 128 * 1024, "process.run drains stderr while writing");
 
+var inherited = process.run({
+    argv = [child, "write"],
+    stdout = "inherit",
+    stderr = "inherit"
+});
+assert.eq(inherited["code"], 0, "process.run inherits output streams");
+assert.eq(inherited["stdout"], null, "process.run inherited stdout is not captured");
+assert.eq(inherited["stderr"], null, "process.run inherited stderr is not captured");
+
+var discarded = process.run({
+    argv = [child, "write"],
+    stdout = "discard",
+    stderr = "discard"
+});
+assert.eq(discarded["code"], 0, "process.run discards output streams");
+assert.eq(discarded["stdout"], null, "process.run discarded stdout is not captured");
+assert.eq(discarded["stderr"], null, "process.run discarded stderr is not captured");
+
+var discardTimeout = process.run({
+    argv = [child, "sleep"],
+    stdout = "discard",
+    stderr = "discard",
+    timeout = 0.1
+});
+assert.eq(discardTimeout["timedOut"], true, "process.run times out without capture workers");
+
+var captureOut = process.run({
+    argv = [child, "write"],
+    stderr = "discard"
+});
+assert.eq(captureOut["stdout"], "process child stdout\n", "process.run captures selected stdout");
+assert.eq(captureOut["stderr"], null, "process.run discards selected stderr");
+
+var captureErr = process.run({
+    argv = [child, "write"],
+    stdout = "discard"
+});
+assert.eq(captureErr["stdout"], null, "process.run discards selected stdout");
+assert.eq(captureErr["stderr"], "process child stderr\n", "process.run captures selected stderr");
+
 var closedInput = process.run({
     argv = [child, "close"],
     stdin = largeInput

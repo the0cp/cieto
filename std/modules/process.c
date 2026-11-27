@@ -128,6 +128,35 @@ typedef struct{
     ProcOpts opts;
 }ProcSpec;
 
+static bool readOutputMode(VM* vm, ObjectString* name, Value value, ProcOutputMode* mode){
+    if(!IS_STRING(value)){
+        runtimeError(vm, "process.run %.*s must be a string.\n", (int)name->length, name->chars);
+        return false;
+    }
+
+    ObjectString* text = AS_STRING(value);
+    if(strEq(text, "capture")){
+        *mode = PROC_OUTPUT_CAPTURE;
+        return true;
+    }
+    if(strEq(text, "inherit")){
+        *mode = PROC_OUTPUT_INHERIT;
+        return true;
+    }
+    if(strEq(text, "discard")){
+        *mode = PROC_OUTPUT_DISCARD;
+        return true;
+    }
+
+    runtimeError(
+        vm,
+        "process.run %.*s must be 'capture', 'inherit', or 'discard'.\n",
+        (int)name->length,
+        name->chars
+    );
+    return false;
+}
+
 static bool readSpecMap(VM* vm, ObjectMap* map, ProcSpec* spec){
     for(int i = 0; i < map->table.capacity; i++){
         Entry* entry = &map->table.entries[i];
@@ -190,6 +219,14 @@ static bool readSpecMap(VM* vm, ObjectMap* map, ProcSpec* spec){
             ObjectString* input = AS_STRING(entry->value);
             spec->opts.stdinData = input->chars;
             spec->opts.stdinLen = input->length;
+        }else if(strEq(key, "stdout")){
+            if(!readOutputMode(vm, key, entry->value, &spec->opts.stdoutMode)){
+                return false;
+            }
+        }else if(strEq(key, "stderr")){
+            if(!readOutputMode(vm, key, entry->value, &spec->opts.stderrMode)){
+                return false;
+            }
         }else if(strEq(key, "timeout")){
             if(!IS_NUM(entry->value)){
                 runtimeError(vm, "process.run timeout must be a number.\n");
@@ -287,7 +324,16 @@ static char** makeArgv(VM* vm, ObjectList* list){
     return argv;
 }
 
-static Value makeResult(VM* vm, const ProcRes* res){
+static Value makeOutput(VM* vm, ProcOutputMode mode, const ProcBuffer* output){
+    if(mode != PROC_OUTPUT_CAPTURE){
+        return NULL_VAL;
+    }
+
+    const char* data = output->data != NULL ? output->data : "";
+    return OBJECT_VAL(copyString(vm, data, (int)output->len));
+}
+
+static Value makeResult(VM* vm, const ProcOpts* opts, const ProcRes* res){
     if(res->out.len > INT_MAX || res->err.len > INT_MAX){
         runtimeError(vm, "process.run output is too large.\n");
         return NULL_VAL;
@@ -296,14 +342,8 @@ static Value makeResult(VM* vm, const ProcRes* res){
     ObjectMap* result = newMap(vm);
     push(vm, OBJECT_VAL(result));
 
-    const char* outData = res->out.data != NULL ? res->out.data : "";
-    const char* errData = res->err.data != NULL ? res->err.data : "";
-
-    ObjectString* outStr = copyString(vm, outData, (int)res->out.len);
-    mapSetVal(vm, result, "stdout", OBJECT_VAL(outStr));
-
-    ObjectString* errStr = copyString(vm, errData, (int)res->err.len);
-    mapSetVal(vm, result, "stderr", OBJECT_VAL(errStr));
+    mapSetVal(vm, result, "stdout", makeOutput(vm, opts->stdoutMode, &res->out));
+    mapSetVal(vm, result, "stderr", makeOutput(vm, opts->stderrMode, &res->err));
 
     Value code = res->timedOut ? NULL_VAL : NUM_VAL((double)res->code);
     mapSetVal(vm, result, "code", code);
@@ -336,7 +376,7 @@ static Value process_run(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    Value result = makeResult(vm, &res);
+    Value result = makeResult(vm, &spec.opts, &res);
     freeProcBuffer(&res.out);
     freeProcBuffer(&res.err);
     return result;

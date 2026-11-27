@@ -909,12 +909,12 @@ import "process";
 - `process.run(argv, opts)`
 
   - *Description*: Runs a program with an argument list and an options Map.
-  - *Options*: `cwd` changes the child working directory. `env` overrides inherited environment variables. `stdin` sends a String to the child. `timeout` limits the run time in seconds.
+  - *Options*: `cwd` changes the child working directory. `env` overrides inherited environment variables. `stdin` sends a String to the child. `stdout` and `stderr` control child output. `timeout` limits the run time in seconds.
 
 - `process.run(config)`
 
   - *Description*: Runs a program using a configuration Map.
-  - *Fields*: `argv` is required. `cwd`, `env`, `stdin`, and `timeout` are optional.
+  - *Fields*: `argv` is required. `cwd`, `env`, `stdin`, `stdout`, `stderr`, and `timeout` are optional.
 
 The argument-list form is the shortest way to run a program:
 
@@ -954,6 +954,8 @@ var fields = process.run({
     cwd = "./project",
     env = {MODE = "release"},
     stdin = "build\n",
+    stdout = "inherit",
+    stderr = "discard",
     timeout = 5
 });
 ```
@@ -981,6 +983,8 @@ var fields = process.run <| {
 `timeout` is a finite Number greater than zero. It is measured in seconds and may be fractional. If omitted, `process.run` waits without a time limit.
 
 When `stdin` is a String, `process.run` writes its bytes and then closes the child's standard input. If the child closes its input first, writing stops without replacing the child's exit result with an I/O error. Strings containing null bytes are supported. If `stdin` is omitted, the child inherits the parent's standard input.
+
+`stdout` and `stderr` each accept `"capture"`, `"inherit"`, or `"discard"`. The default is `"capture"`. Captured output is returned as a String; inherited or discarded output is returned as `null` because no bytes were collected by `process.run`.
 
 When a timeout expires, `process.run` terminates the process scope it created, including child processes that remain in its Windows Job or POSIX process group.
 

@@ -207,6 +207,10 @@ if(BUILD_TESTING)
         tests/process_stdio_child.c
     )
 
+    add_executable(cieto_process_closed_stdio_parent
+        tests/process_closed_stdio_parent.c
+    )
+
     file(GLOB CIETO_SCRIPT_TESTS
         CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/tests/test_*.cies"
@@ -235,6 +239,37 @@ if(BUILD_TESTING)
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/tests"
         )
     endforeach()
+
+    foreach(no_opt IN ITEMS OFF ON)
+        if(no_opt)
+            set(stdio_modes_test cieto_process_stdio_modes_behavior_no_opt)
+        else()
+            set(stdio_modes_test cieto_process_stdio_modes_behavior)
+        endif()
+
+        add_test(
+            NAME "${stdio_modes_test}"
+            COMMAND
+                "${CMAKE_COMMAND}"
+                "-DCIETO=$<TARGET_FILE:cieto>"
+                "-DCHILD=$<TARGET_FILE:cieto_process_stdio_child>"
+                "-DSCRIPT=${CMAKE_SOURCE_DIR}/tests/process_stdio_modes_behavior.cies"
+                "-DWORKING_DIRECTORY=${CMAKE_SOURCE_DIR}/tests"
+                "-DNO_OPT=${no_opt}"
+                -P "${CMAKE_SOURCE_DIR}/tests/process_stdio_modes_behavior.cmake"
+        )
+        set_tests_properties("${stdio_modes_test}" PROPERTIES TIMEOUT 60)
+    endforeach()
+
+    add_test(
+        NAME cieto_process_closed_stdio
+        COMMAND
+            $<TARGET_FILE:cieto_process_closed_stdio_parent>
+            $<TARGET_FILE:cieto>
+            "${CMAKE_SOURCE_DIR}/tests/process_closed_stdio.cies"
+            $<TARGET_FILE:cieto_process_stdio_child>
+    )
+    set_tests_properties(cieto_process_closed_stdio PROPERTIES TIMEOUT 60)
 
     add_test(
         NAME cieto_dump_no_opt
@@ -319,6 +354,7 @@ add_custom_target(check
 
 if(BUILD_TESTING)
     add_dependencies(check cieto_process_stdio_child)
+    add_dependencies(check cieto_process_closed_stdio_parent)
 endif()
 
 install(TARGETS cieto libcieto

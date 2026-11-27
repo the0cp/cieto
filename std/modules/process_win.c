@@ -94,7 +94,9 @@ static HANDLE makeJob(void){
         &info,
         sizeof(info)
     )){
+        DWORD error = GetLastError();
         CloseHandle(job);
+        SetLastError(error);
         return NULL;
     }
 
@@ -102,6 +104,9 @@ static HANDLE makeJob(void){
 }
 
 static bool makePipe(HANDLE* readEnd, HANDLE* writeEnd, bool parentReads){
+    *readEnd = NULL;
+    *writeEnd = NULL;
+
     SECURITY_ATTRIBUTES attrs;
     attrs.nLength = sizeof(attrs);
     attrs.lpSecurityDescriptor = NULL;
@@ -113,11 +118,105 @@ static bool makePipe(HANDLE* readEnd, HANDLE* writeEnd, bool parentReads){
 
     HANDLE parentEnd = parentReads ? *readEnd : *writeEnd;
     if(!SetHandleInformation(parentEnd, HANDLE_FLAG_INHERIT, 0)){
+        DWORD error = GetLastError();
         CloseHandle(*readEnd);
         CloseHandle(*writeEnd);
+        *readEnd = NULL;
+        *writeEnd = NULL;
+        SetLastError(error);
         return false;
     }
 
+    return true;
+}
+
+static void closeProcHandle(HANDLE* handle){
+    if(*handle != NULL && *handle != INVALID_HANDLE_VALUE){
+        CloseHandle(*handle);
+    }
+    *handle = NULL;
+}
+
+static HANDLE makeNullHandle(DWORD access){
+    SECURITY_ATTRIBUTES attrs;
+    attrs.nLength = sizeof(attrs);
+    attrs.lpSecurityDescriptor = NULL;
+    attrs.bInheritHandle = TRUE;
+
+    return CreateFileA(
+        "NUL",
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &attrs,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL
+    );
+}
+
+static HANDLE copyStdHandle(DWORD id, DWORD nullAccess){
+    HANDLE source = GetStdHandle(id);
+    if(source == NULL || source == INVALID_HANDLE_VALUE){
+        return makeNullHandle(nullAccess);
+    }
+
+    HANDLE copy = NULL;
+    if(!DuplicateHandle(
+        GetCurrentProcess(),
+        source,
+        GetCurrentProcess(),
+        &copy,
+        0,
+        TRUE,
+        DUPLICATE_SAME_ACCESS
+    )){
+        return NULL;
+    }
+    return copy;
+}
+
+static bool makeChildOutput(
+    ProcOutputMode mode,
+    DWORD stdHandle,
+    HANDLE* parentRead,
+    HANDLE* childOutput
+){
+    if(mode == PROC_OUTPUT_CAPTURE){
+        return makePipe(parentRead, childOutput, true);
+    }
+
+    *childOutput = mode == PROC_OUTPUT_DISCARD ?
+        makeNullHandle(GENERIC_WRITE) : copyStdHandle(stdHandle, GENERIC_WRITE);
+    return *childOutput != NULL && *childOutput != INVALID_HANDLE_VALUE;
+}
+
+static bool reportStartError(
+    ProcOutputMode mode,
+    HANDLE inheritedError,
+    DWORD error,
+    ProcRes* res
+){
+    char msg[128];
+    int len = snprintf(
+        msg,
+        sizeof(msg),
+        "process.run: failed to start process: %lu\n",
+        (unsigned long)error
+    );
+    if(len < 0){
+        return false;
+    }
+    if(len >= (int)sizeof(msg)){
+        len = (int)sizeof(msg) - 1;
+    }
+
+    if(mode == PROC_OUTPUT_CAPTURE){
+        return appendProcBuffer(&res->err, msg, (size_t)len);
+    }
+    if(mode == PROC_OUTPUT_INHERIT){
+        DWORD wrote;
+        WriteFile(inheritedError, msg, (DWORD)len, &wrote, NULL);
+    }
     return true;
 }
 
@@ -383,82 +482,92 @@ bool runProc(
         return false;
     }
 
-    HANDLE outRead = INVALID_HANDLE_VALUE;
-    HANDLE outWrite = INVALID_HANDLE_VALUE;
-    HANDLE errRead = INVALID_HANDLE_VALUE;
-    HANDLE errWrite = INVALID_HANDLE_VALUE;
-    HANDLE inRead = INVALID_HANDLE_VALUE;
-    HANDLE inWrite = INVALID_HANDLE_VALUE;
-    bool hasInput = opts->stdinData != NULL;
-
-    if(!makePipe(&outRead, &outWrite, true)){
-        free(env);
-        runtimeError(vm, "process.run could not create pipes.\n");
-        return false;
-    }
-
-    if(!makePipe(&errRead, &errWrite, true)){
-        free(env);
-        CloseHandle(outRead);
-        CloseHandle(outWrite);
-        runtimeError(vm, "process.run could not create pipes.\n");
-        return false;
-    }
-
-    if(hasInput && !makePipe(&inRead, &inWrite, false)){
-        free(env);
-        CloseHandle(outRead);
-        CloseHandle(outWrite);
-        CloseHandle(errRead);
-        CloseHandle(errWrite);
-        runtimeError(vm, "process.run could not create pipes.\n");
-        return false;
-    }
-
     ProcBuffer cmd = {0};
-    if(!buildCmdLine(argv, &cmd)){
-        free(env);
-        CloseHandle(outRead);
-        CloseHandle(outWrite);
-        CloseHandle(errRead);
-        CloseHandle(errWrite);
-        if(hasInput){
-            CloseHandle(inRead);
-            CloseHandle(inWrite);
-        }
-        runtimeError(vm, "process.run could not allocate command line.\n");
-        return false;
+    HANDLE parentOut = NULL;
+    HANDLE childOut = NULL;
+    HANDLE parentErr = NULL;
+    HANDLE childErr = NULL;
+    HANDLE childIn = NULL;
+    HANDLE parentIn = NULL;
+    HANDLE job = NULL;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof(pi));
+
+    PipeRead outJob = {NULL, &res->out, true};
+    PipeRead errJob = {NULL, &res->err, true};
+    PipeWrite inJob = {NULL, opts->stdinData, opts->stdinLen, true};
+    HANDLE workers[3] = {0};
+    DWORD workerCount = 0;
+
+    bool hasInput = opts->stdinData != NULL;
+    bool captureOut = opts->stdoutMode == PROC_OUTPUT_CAPTURE;
+    bool captureErr = opts->stderrMode == PROC_OUTPUT_CAPTURE;
+    bool processStarted = false;
+    bool processFinished = false;
+    bool workersFinished = false;
+    bool success = false;
+    const char* failure = NULL;
+    DWORD error = ERROR_SUCCESS;
+
+    if(!makeChildOutput(
+        opts->stdoutMode,
+        STD_OUTPUT_HANDLE,
+        &parentOut,
+        &childOut
+    )){
+        failure = "prepare stdout";
+        error = GetLastError();
+        goto cleanup;
     }
 
-    HANDLE job = NULL;
+    if(!makeChildOutput(
+        opts->stderrMode,
+        STD_ERROR_HANDLE,
+        &parentErr,
+        &childErr
+    )){
+        failure = "prepare stderr";
+        error = GetLastError();
+        goto cleanup;
+    }
+
+    if(hasInput){
+        if(!makePipe(&childIn, &parentIn, false)){
+            failure = "prepare stdin";
+            error = GetLastError();
+            goto cleanup;
+        }
+    }else{
+        childIn = copyStdHandle(STD_INPUT_HANDLE, GENERIC_READ);
+        if(childIn == NULL || childIn == INVALID_HANDLE_VALUE){
+            failure = "prepare stdin";
+            error = GetLastError();
+            goto cleanup;
+        }
+    }
+
+    if(!buildCmdLine(argv, &cmd)){
+        failure = "allocate command line";
+        goto cleanup;
+    }
+
     if(opts->timeoutMs > 0){
         job = makeJob();
         if(job == NULL){
-            free(env);
-            freeProcBuffer(&cmd);
-            CloseHandle(outRead);
-            CloseHandle(outWrite);
-            CloseHandle(errRead);
-            CloseHandle(errWrite);
-            if(hasInput){
-                CloseHandle(inRead);
-                CloseHandle(inWrite);
-            }
-            runtimeError(vm, "process.run could not create process job.\n");
-            return false;
+            failure = "create process job";
+            error = GetLastError();
+            goto cleanup;
         }
     }
 
     STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof(si));
-    ZeroMemory(&pi, sizeof(pi));
 
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = hasInput ? inRead : GetStdHandle(STD_INPUT_HANDLE);
-    si.hStdOutput = outWrite;
-    si.hStdError = errWrite;
+    si.hStdInput = childIn;
+    si.hStdOutput = childOut;
+    si.hStdError = childErr;
 
     BOOL started = CreateProcessA(
         NULL,
@@ -472,184 +581,186 @@ bool runProc(
         &si,
         &pi
     );
+    DWORD startError = started ? ERROR_SUCCESS : GetLastError();
 
     free(env);
+    env = NULL;
     freeProcBuffer(&cmd);
-    CloseHandle(outWrite);
-    CloseHandle(errWrite);
-    if(hasInput){
-        CloseHandle(inRead);
-    }
 
     if(!started){
-        DWORD errCode = GetLastError();
-        CloseHandle(outRead);
-        CloseHandle(errRead);
-        if(hasInput){
-            CloseHandle(inWrite);
+        if(!reportStartError(opts->stderrMode, childErr, startError, res)){
+            failure = "allocate process error";
+            goto cleanup;
         }
-        if(job != NULL){
-            CloseHandle(job);
-        }
-
-        char msg[128];
-        int len = snprintf(
-            msg,
-            sizeof(msg),
-            "process.run: failed to start process: %lu\n",
-            (unsigned long)errCode
-        );
-        if(len >= (int)sizeof(msg)){
-            len = (int)sizeof(msg) - 1;
-        }
-        if(len < 0 || !appendProcBuffer(&res->err, msg, (size_t)len)){
-            runtimeError(vm, "process.run could not allocate process error.\n");
-            return false;
-        }
-
         res->code = 127;
-        return true;
+        success = true;
+        goto cleanup;
+    }
+    processStarted = true;
+
+    closeProcHandle(&childIn);
+    closeProcHandle(&childOut);
+    closeProcHandle(&childErr);
+
+    if(job != NULL){
+        if(!AssignProcessToJobObject(job, pi.hProcess)){
+            failure = "assign process job";
+            error = GetLastError();
+            goto cleanup;
+        }
+        if(ResumeThread(pi.hThread) == (DWORD)-1){
+            failure = "resume process";
+            error = GetLastError();
+            goto cleanup;
+        }
     }
 
-    if(job != NULL &&
-        (!AssignProcessToJobObject(job, pi.hProcess) || ResumeThread(pi.hThread) == (DWORD)-1)){
-        CloseHandle(outRead);
-        CloseHandle(errRead);
-        if(hasInput){
-            CloseHandle(inWrite);
+    if(captureOut){
+        outJob.pipe = parentOut;
+        workers[workerCount] = CreateThread(NULL, 0, readPipeThread, &outJob, 0, NULL);
+        if(workers[workerCount] == NULL){
+            failure = "start stdout reader";
+            error = GetLastError();
+            goto cleanup;
         }
-        stopProc(pi.hProcess, job);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        CloseHandle(job);
-        runtimeError(vm, "process.run could not start process job.\n");
-        return false;
+        parentOut = NULL;
+        workerCount++;
     }
 
-    PipeRead outJob = {outRead, &res->out, true};
-    PipeRead errJob = {errRead, &res->err, true};
-    HANDLE readers[2] = {0};
-    readers[0] = CreateThread(NULL, 0, readPipeThread, &outJob, 0, NULL);
-    if(readers[0] == NULL){
-        CloseHandle(outRead);
-        CloseHandle(errRead);
-        if(hasInput){
-            CloseHandle(inWrite);
+    if(captureErr){
+        errJob.pipe = parentErr;
+        workers[workerCount] = CreateThread(NULL, 0, readPipeThread, &errJob, 0, NULL);
+        if(workers[workerCount] == NULL){
+            failure = "start stderr reader";
+            error = GetLastError();
+            goto cleanup;
         }
-        stopProc(pi.hProcess, job);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        if(job != NULL){
-            CloseHandle(job);
-        }
-        runtimeError(vm, "process.run could not start output readers.\n");
-        return false;
+        parentErr = NULL;
+        workerCount++;
     }
 
-    readers[1] = CreateThread(NULL, 0, readPipeThread, &errJob, 0, NULL);
-    if(readers[1] == NULL){
-        CloseHandle(errRead);
-        if(hasInput){
-            CloseHandle(inWrite);
-        }
-        stopProc(pi.hProcess, job);
-        WaitForSingleObject(readers[0], INFINITE);
-        CloseHandle(readers[0]);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        if(job != NULL){
-            CloseHandle(job);
-        }
-        runtimeError(vm, "process.run could not start output readers.\n");
-        return false;
-    }
-
-    PipeWrite inJob = {inWrite, opts->stdinData, opts->stdinLen, true};
-    HANDLE workers[3] = {readers[0], readers[1], NULL};
-    DWORD workerCount = 2;
     if(hasInput){
         if(opts->stdinLen == 0){
-            CloseHandle(inWrite);
+            closeProcHandle(&parentIn);
         }else{
+            inJob.pipe = parentIn;
             workers[workerCount] = CreateThread(NULL, 0, writePipeThread, &inJob, 0, NULL);
             if(workers[workerCount] == NULL){
-                CloseHandle(inWrite);
-                stopProc(pi.hProcess, job);
-                WaitForMultipleObjects(2, readers, TRUE, INFINITE);
-                CloseHandle(readers[0]);
-                CloseHandle(readers[1]);
-                CloseHandle(pi.hThread);
-                CloseHandle(pi.hProcess);
-                if(job != NULL){
-                    CloseHandle(job);
-                }
-                runtimeError(vm, "process.run could not start stdin writer.\n");
-                return false;
+                failure = "start stdin writer";
+                error = GetLastError();
+                goto cleanup;
             }
+            parentIn = NULL;
             workerCount++;
         }
     }
 
     DWORD timeout = opts->timeoutMs == 0 ? INFINITE : opts->timeoutMs;
     DWORD waited = WaitForSingleObject(pi.hProcess, timeout);
-    bool waitOk = true;
     if(waited == WAIT_TIMEOUT){
         waited = WaitForSingleObject(pi.hProcess, 0);
         if(waited == WAIT_TIMEOUT){
             if(!TerminateJobObject(job, 1)){
+                DWORD terminateError = GetLastError();
                 waited = WaitForSingleObject(pi.hProcess, 0);
                 if(waited != WAIT_OBJECT_0){
-                    waitOk = false;
-                    stopProc(pi.hProcess, job);
+                    failure = "terminate timed out process";
+                    error = terminateError;
+                    goto cleanup;
                 }
             }else{
                 res->timedOut = true;
                 waited = WaitForSingleObject(pi.hProcess, INFINITE);
-                waitOk = waited == WAIT_OBJECT_0;
+                if(waited != WAIT_OBJECT_0){
+                    failure = "wait for timed out process";
+                    error = waited == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+                    goto cleanup;
+                }
             }
         }else if(waited != WAIT_OBJECT_0){
-            waitOk = false;
-            stopProc(pi.hProcess, job);
+            failure = "wait for process";
+            error = waited == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+            goto cleanup;
         }
     }else if(waited != WAIT_OBJECT_0){
-        waitOk = false;
-        stopProc(pi.hProcess, job);
+        failure = "wait for process";
+        error = waited == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+        goto cleanup;
     }
+    processFinished = true;
 
-    if(job != NULL){
-        CloseHandle(job);
-    }
-
-    DWORD workerWait = WaitForMultipleObjects(workerCount, workers, TRUE, INFINITE);
-
-    DWORD exitCode = 0;
-    bool gotCode = res->timedOut || GetExitCodeProcess(pi.hProcess, &exitCode);
+    closeProcHandle(&job);
 
     for(DWORD i = 0; i < workerCount; i++){
-        CloseHandle(workers[i]);
+        if(WaitForSingleObject(workers[i], INFINITE) != WAIT_OBJECT_0){
+            failure = "wait for process I/O worker";
+            error = GetLastError();
+            goto cleanup;
+        }
     }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    workersFinished = true;
 
-    if(!waitOk || workerWait != WAIT_OBJECT_0 || !gotCode){
-        runtimeError(vm, "process.run could not wait for process.\n");
-        return false;
+    DWORD exitCode = 0;
+    if(!res->timedOut && !GetExitCodeProcess(pi.hProcess, &exitCode)){
+        failure = "read process exit code";
+        error = GetLastError();
+        goto cleanup;
     }
 
     if(!outJob.ok || !errJob.ok){
-        runtimeError(vm, "process.run could not allocate process output.\n");
-        return false;
+        failure = "allocate process output";
+        goto cleanup;
     }
 
     if(!inJob.ok){
-        runtimeError(vm, "process.run failed while writing stdin.\n");
-        return false;
+        failure = "write process stdin";
+        goto cleanup;
     }
 
     if(!res->timedOut){
         res->code = (int)exitCode;
     }
-    return true;
+    success = true;
+
+cleanup:
+    free(env);
+    freeProcBuffer(&cmd);
+    closeProcHandle(&childIn);
+    closeProcHandle(&childOut);
+    closeProcHandle(&childErr);
+    closeProcHandle(&parentIn);
+    closeProcHandle(&parentOut);
+    closeProcHandle(&parentErr);
+
+    if(processStarted && !processFinished){
+        stopProc(pi.hProcess, job);
+    }
+    closeProcHandle(&job);
+
+    if(!workersFinished){
+        for(DWORD i = 0; i < workerCount; i++){
+            WaitForSingleObject(workers[i], INFINITE);
+        }
+    }
+    for(DWORD i = 0; i < workerCount; i++){
+        closeProcHandle(&workers[i]);
+    }
+    closeProcHandle(&pi.hThread);
+    closeProcHandle(&pi.hProcess);
+
+    if(failure != NULL){
+        if(error != ERROR_SUCCESS){
+            runtimeError(
+                vm,
+                "process.run could not %s: %lu.\n",
+                failure,
+                (unsigned long)error
+            );
+        }else{
+            runtimeError(vm, "process.run could not %s.\n", failure);
+        }
+    }
+    return success;
 }
 
 #endif

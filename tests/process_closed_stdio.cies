@@ -1,0 +1,20 @@
+import "assert.cies";
+import "os";
+import "process";
+
+var child = os.argv[1];
+
+var echoed = process.run({
+    argv = [child, "echo"],
+    stdin = "closed stdio\n"
+});
+assert.eq(echoed["code"], 0, "capture works when fd 0, 1, and 2 are closed");
+assert.eq(echoed["stdout"], "closed stdio\n", "stdio fd slots are not reused as pipe targets");
+assert.eq(echoed["stderr"], "", "closed stdio capture keeps stderr separate");
+
+var discarded = process.run({
+    argv = [child, "write", "closed"],
+    stdout = "discard",
+    stderr = "discard"
+});
+assert.eq(discarded["code"], 0, "discard works when standard streams are unavailable");

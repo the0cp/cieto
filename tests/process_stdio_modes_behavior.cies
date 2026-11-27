@@ -1,0 +1,58 @@
+import "assert.cies";
+import "os";
+import "process";
+
+var child = os.getenv("CIETO_PROCESS_STDIO_CHILD");
+assert.ok(child != null, "test runner provides process stdio helper");
+
+var captured = process.run({argv = [child, "write", "captured"]});
+assert.eq(captured["stdout"], "captured stdout\n", "capture reads stdout");
+assert.eq(captured["stderr"], "captured stderr\n", "capture reads stderr");
+
+var inherited = process.run({
+    argv = [child, "write", "inherited"],
+    stdout = "inherit",
+    stderr = "inherit"
+});
+assert.eq(inherited["stdout"], null, "inherit does not capture stdout");
+assert.eq(inherited["stderr"], null, "inherit does not capture stderr");
+
+var mixedOut = process.run({
+    argv = [child, "write", "mixed-out"],
+    stdout = "inherit"
+});
+assert.eq(mixedOut["stdout"], null, "mixed mode inherits stdout");
+assert.eq(mixedOut["stderr"], "mixed-out stderr\n", "mixed mode captures stderr");
+
+var mixedErr = process.run({
+    argv = [child, "write", "mixed-err"],
+    stderr = "inherit"
+});
+assert.eq(mixedErr["stdout"], "mixed-err stdout\n", "mixed mode captures stdout");
+assert.eq(mixedErr["stderr"], null, "mixed mode inherits stderr");
+
+var discarded = process.run({
+    argv = [child, "write", "discarded"],
+    stdout = "discard",
+    stderr = "discard"
+});
+assert.eq(discarded["stdout"], null, "discard does not capture stdout");
+assert.eq(discarded["stderr"], null, "discard does not capture stderr");
+
+var missingCommand = "cieto_missing_stdio_mode_test_8e8a1cc4";
+var missingCaptured = process.run({argv = [missingCommand]});
+assert.ok(missingCaptured["stderr"].find("process.run") >= 0, "capture reads start errors");
+
+var missingInherited = process.run({
+    argv = [missingCommand],
+    stdout = "discard",
+    stderr = "inherit"
+});
+assert.eq(missingInherited["stderr"], null, "inherit forwards start errors");
+
+var missingDiscarded = process.run({
+    argv = [missingCommand],
+    stdout = "discard",
+    stderr = "discard"
+});
+assert.eq(missingDiscarded["stderr"], null, "discard drops start errors");

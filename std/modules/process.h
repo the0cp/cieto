@@ -15,12 +15,20 @@ typedef struct{
     size_t capacity;
 }ProcBuffer;
 
+typedef enum{
+    PROC_OUTPUT_CAPTURE,
+    PROC_OUTPUT_INHERIT,
+    PROC_OUTPUT_DISCARD
+}ProcOutputMode;
+
 typedef struct{
     const char* cwd;
     ObjectMap* env;
     const char* stdinData;
     size_t stdinLen;
     uint32_t timeoutMs;
+    ProcOutputMode stdoutMode;
+    ProcOutputMode stderrMode;
 }ProcOpts;
 
 typedef struct{

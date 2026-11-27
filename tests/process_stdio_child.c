@@ -73,6 +73,14 @@ int main(int argc, char** argv){
         return 0;
 #endif
     }
+    if(strcmp(mode, "write") == 0){
+        const char* prefix = argc > 2 ? argv[2] : "process child";
+        if(fputs(prefix, stdout) == EOF || fputs(" stdout\n", stdout) == EOF ||
+            fputs(prefix, stderr) == EOF || fputs(" stderr\n", stderr) == EOF){
+            return 1;
+        }
+        return fflush(stdout) != 0 || fflush(stderr) != 0;
+    }
     if(strcmp(mode, "duplex") == 0 && writeBlock(stderr, 'x', 128 * 1024) != 0){
         return 1;
     }

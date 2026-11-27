@@ -47,6 +47,76 @@ static void writeChildErr(int fd, const char* text, size_t len){
     }
 }
 
+static void closeFd(int fd){
+    if(fd >= 0){
+        close(fd);
+    }
+}
+
+// Owned process I/O descriptors must not alias the standard descriptor slots.
+static bool moveFdAboveStdio(int* fd){
+    if(*fd > STDERR_FILENO){
+        return true;
+    }
+
+    int moved;
+    do{
+        moved = fcntl(*fd, F_DUPFD, STDERR_FILENO + 1);
+    }while(moved < 0 && errno == EINTR);
+
+    if(moved < 0){
+        return false;
+    }
+
+    close(*fd);
+    *fd = moved;
+    return true;
+}
+
+static bool makeProcPipe(int fds[2]){
+    if(pipe(fds) != 0){
+        return false;
+    }
+
+    if(moveFdAboveStdio(&fds[0]) && moveFdAboveStdio(&fds[1])){
+        return true;
+    }
+
+    int error = errno;
+    closeFd(fds[0]);
+    closeFd(fds[1]);
+    fds[0] = -1;
+    fds[1] = -1;
+    errno = error;
+    return false;
+}
+
+static int openNullOutput(void){
+    int fd;
+    do{
+        fd = open("/dev/null", O_WRONLY);
+    }while(fd < 0 && errno == EINTR);
+    if(fd < 0){
+        return -1;
+    }
+    if(moveFdAboveStdio(&fd)){
+        return fd;
+    }
+
+    int error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+static bool dupFd(int oldFd, int newFd){
+    int result;
+    do{
+        result = dup2(oldFd, newFd);
+    }while(result < 0 && errno == EINTR);
+    return result >= 0;
+}
+
 static void envListFree(EnvList* list){
     for(size_t i = 0; i < list->count; i++){
         free(list->items[i]);
@@ -281,8 +351,8 @@ static bool collectProc(
             if(inFd >= 0){
                 close(inFd);
             }
-            close(outFd);
-            close(errFd);
+            closeFd(outFd);
+            closeFd(errFd);
             return false;
         }
         deadline += opts->timeoutMs;
@@ -454,92 +524,82 @@ bool runProc(
     const ProcOpts* opts,
     ProcRes* res
 ){
-    EnvList env;
+    EnvList env = {0};
     if(!buildEnv(vm, opts->env, &env)){
         return false;
     }
 
-    int outPipe[2];
-    int errPipe[2];
+    int outPipe[2] = {-1, -1};
+    int errPipe[2] = {-1, -1};
     int inPipe[2] = {-1, -1};
+    int nullFd = -1;
     bool hasInput = opts->stdinData != NULL;
+    bool captureOut = opts->stdoutMode == PROC_OUTPUT_CAPTURE;
+    bool captureErr = opts->stderrMode == PROC_OUTPUT_CAPTURE;
+    const char* failure = NULL;
+    int error = 0;
 
-    if(pipe(outPipe) != 0){
-        envListFree(&env);
-        runtimeError(vm, "process.run could not create stdout pipe: %s.\n", strerror(errno));
-        return false;
+    if(captureOut && !makeProcPipe(outPipe)){
+        failure = "create stdout pipe";
+        error = errno;
+        goto cleanup;
     }
 
-    if(pipe(errPipe) != 0){
-        envListFree(&env);
-        close(outPipe[0]);
-        close(outPipe[1]);
-        runtimeError(vm, "process.run could not create stderr pipe: %s.\n", strerror(errno));
-        return false;
+    if(captureErr && !makeProcPipe(errPipe)){
+        failure = "create stderr pipe";
+        error = errno;
+        goto cleanup;
     }
 
-    if(hasInput && pipe(inPipe) != 0){
-        envListFree(&env);
-        close(outPipe[0]);
-        close(outPipe[1]);
-        close(errPipe[0]);
-        close(errPipe[1]);
-        runtimeError(vm, "process.run could not create stdin pipe: %s.\n", strerror(errno));
-        return false;
+    if((opts->stdoutMode == PROC_OUTPUT_DISCARD ||
+        opts->stderrMode == PROC_OUTPUT_DISCARD) && (nullFd = openNullOutput()) < 0){
+        failure = "open /dev/null";
+        error = errno;
+        goto cleanup;
+    }
+
+    if(hasInput && !makeProcPipe(inPipe)){
+        failure = "create stdin pipe";
+        error = errno;
+        goto cleanup;
     }
 
     if(hasInput && !setNonBlocking(inPipe[1])){
-        envListFree(&env);
-        close(outPipe[0]);
-        close(outPipe[1]);
-        close(errPipe[0]);
-        close(errPipe[1]);
-        close(inPipe[0]);
-        close(inPipe[1]);
-        runtimeError(vm, "process.run could not configure stdin pipe: %s.\n", strerror(errno));
-        return false;
+        failure = "configure stdin pipe";
+        error = errno;
+        goto cleanup;
     }
 
     pid_t pid = fork();
     if(pid < 0){
-        envListFree(&env);
-        close(outPipe[0]);
-        close(outPipe[1]);
-        close(errPipe[0]);
-        close(errPipe[1]);
-        if(hasInput){
-            close(inPipe[0]);
-            close(inPipe[1]);
-        }
-        runtimeError(vm, "process.run could not fork: %s.\n", strerror(errno));
-        return false;
+        failure = "fork";
+        error = errno;
+        goto cleanup;
     }
 
     if(pid == 0){
-        if((hasInput && dup2(inPipe[0], STDIN_FILENO) < 0) ||
-            dup2(outPipe[1], STDOUT_FILENO) < 0 ||
-            dup2(errPipe[1], STDERR_FILENO) < 0){
+        int outFd = captureOut ? outPipe[1] :
+            opts->stdoutMode == PROC_OUTPUT_DISCARD ? nullFd : STDOUT_FILENO;
+        int errFd = captureErr ? errPipe[1] :
+            opts->stderrMode == PROC_OUTPUT_DISCARD ? nullFd : STDERR_FILENO;
+
+        if((opts->stderrMode != PROC_OUTPUT_INHERIT && !dupFd(errFd, STDERR_FILENO)) ||
+            (hasInput && !dupFd(inPipe[0], STDIN_FILENO)) ||
+            (opts->stdoutMode != PROC_OUTPUT_INHERIT && !dupFd(outFd, STDOUT_FILENO))){
             const char msg[] = "process.run: failed to redirect process streams\n";
-            writeChildErr(errPipe[1], msg, sizeof(msg) - 1);
-            close(outPipe[0]);
-            close(outPipe[1]);
-            close(errPipe[0]);
-            close(errPipe[1]);
-            if(hasInput){
-                close(inPipe[0]);
-                close(inPipe[1]);
-            }
+            writeChildErr(STDERR_FILENO, msg, sizeof(msg) - 1);
             _exit(126);
         }
 
-        close(outPipe[0]);
-        close(outPipe[1]);
-        close(errPipe[0]);
-        close(errPipe[1]);
+        closeFd(outPipe[0]);
+        closeFd(outPipe[1]);
+        closeFd(errPipe[0]);
+        closeFd(errPipe[1]);
         if(hasInput){
             close(inPipe[0]);
             close(inPipe[1]);
         }
+        closeFd(nullFd);
 
         if(opts->timeoutMs > 0 && setpgid(0, 0) != 0){
             const char msg[] = "process.run: failed to create process group\n";
@@ -563,8 +623,9 @@ bool runProc(
     }
 
     envListFree(&env);
-    close(outPipe[1]);
-    close(errPipe[1]);
+    closeFd(outPipe[1]);
+    closeFd(errPipe[1]);
+    closeFd(nullFd);
     if(hasInput){
         close(inPipe[0]);
         if(opts->stdinLen == 0){
@@ -578,6 +639,18 @@ bool runProc(
     }
 
     return collectProc(vm, pid, inPipe[1], outPipe[0], errPipe[0], opts, res);
+
+cleanup:
+    envListFree(&env);
+    closeFd(outPipe[0]);
+    closeFd(outPipe[1]);
+    closeFd(errPipe[0]);
+    closeFd(errPipe[1]);
+    closeFd(inPipe[0]);
+    closeFd(inPipe[1]);
+    closeFd(nullFd);
+    runtimeError(vm, "process.run could not %s: %s.\n", failure, strerror(error));
+    return false;
 }
 
 #endif
