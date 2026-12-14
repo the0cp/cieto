@@ -1,4 +1,5 @@
 import "bench_arithmetic_loop.cies";
+import "bench_equality_hot.cies";
 import "bench_function_calls.cies";
 import "bench_object_dispatch.cies";
 import "bench_list_ops.cies";

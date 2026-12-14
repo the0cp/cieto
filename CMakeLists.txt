@@ -173,6 +173,15 @@ target_link_libraries(cieto_frontend_tests
         libcieto
 )
 
+add_executable(cieto_runtime_json_tests
+    tests/runtime_json.c
+)
+
+target_link_libraries(cieto_runtime_json_tests
+    PRIVATE
+        libcieto
+)
+
 add_executable(cieto_runtime_numeric_tests
     tests/runtime_numeric.c
 )
@@ -326,6 +335,11 @@ if(BUILD_TESTING)
     )
 
     add_test(
+        NAME cieto_runtime_json
+        COMMAND $<TARGET_FILE:cieto_runtime_json_tests>
+    )
+
+    add_test(
         NAME cieto_runtime_numeric
         COMMAND $<TARGET_FILE:cieto_runtime_numeric_tests>
     )
@@ -347,6 +361,7 @@ add_custom_target(check
         cieto_embed_output_callback
         cieto_frontend_tests
         cieto_runtime_fs_tests
+        cieto_runtime_json_tests
         cieto_runtime_numeric_tests
         cieto_runtime_oop_tests
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
@@ -378,5 +393,9 @@ install(DIRECTORY examples/
         PATTERN "*.c"
         PATTERN "README.md"
 )
+
+set(CPACK_GENERATOR "ZIP")
+set(CPACK_PACKAGE_CHECKSUM "SHA256")
+include(CPack)
 
 message(STATUS "Project 'Cieto' configured to use C Compiler: ${CMAKE_C_COMPILER}")

@@ -9,6 +9,7 @@
 #include "methods/string_builder.h"
 
 #include "modules/fs.h"
+#include "modules/json.h"
 #include "modules/path.h"
 #include "modules/glob.h"
 #include "modules/os.h"
@@ -31,6 +32,7 @@ void defineCFunc(VM* vm, GlobalEnv* env, const char* name, CFunc func){
 
 static NativeModuleDef nativeModules[] = {
     {"fs", initFsModule},
+    {"json", initJsonModule},
     {"time", initTimeModule},
     {"os", initOsModule},
     {"process", initProcessModule},

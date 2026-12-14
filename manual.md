@@ -689,7 +689,7 @@ u.Name = "Alice";
 Cieto supports two kinds of modules:
 
 1. Script modules: user-defined `.cies` files.
-2. Native standard modules: built-in modules implemented by the runtime, such as `fs`, `os`, `time`, `path`, `glob`, and `gc`.
+2. Native standard modules: built-in modules implemented by the runtime, such as `fs`, `json`, `os`, `process`, `time`, `path`, `glob`, and `gc`.
 
 ### Importing
 
@@ -738,6 +738,55 @@ logger.log("Ready");
 ## Standard Libs
 
 Core value types such as strings and lists do not require imports; their operations are exposed as built-in object methods.
+
+### json - JSON
+
+`json.decode(text)` reads one UTF-8 JSON value. `json.encode(value)` returns a compact JSON string.
+Both functions accept top-level scalars, arrays and objects.
+
+For example, run this script from the Cieto repository root to list the available build presets.
+
+```javascript
+import "fs";
+import "json";
+
+var config = json.decode(fs.read("CMakePresets.json"));
+for (var preset : config["buildPresets"]) {
+    print(json.encode({name = preset["name"], configure = preset["configurePreset"]}));
+}
+```
+
+The same functions work with captured command output. If a command prints one JSON document,
+check its exit status before decoding the output.
+
+```javascript
+import "json";
+import "process";
+
+var result = process.run(["cmake", "-E", "capabilities"]);
+if (result["ok"]) {
+    var caps = json.decode(result["stdout"]);
+    print(caps["version"]["string"]);
+}
+```
+
+| JSON | Cieto | Behavior |
+| --- | --- | --- |
+| `null`, `true`, `false` | `null`, Boolean | JSON `null` decodes successfully. |
+| Number | Number | Finite double precision. Large integers can lose precision. Use strings for exact identifiers. |
+| String | String | Supports UTF-8, Unicode escapes, surrogate pairs and escaped NUL bytes. |
+| Array | List | Preserves element order. |
+| Object | Map | Keys must be strings. The last occurrence of a duplicate key wins. Output key order is unspecified. |
+
+The syntax follows [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html). Cieto limits nesting to 128
+arrays or objects and rejects invalid UTF-8 and unpaired surrogates. Numbers use the precision of
+Cieto's `Number` type. Very small magnitudes can round to zero. Overflow to infinity is an error.
+
+Invalid input raises a runtime error with the zero-based byte offset where parsing stopped.
+For example, `json.decode("[1,]")` reports an error at byte 3. Comments, trailing commas and extra
+values are rejected. Encoding a cyclic structure, a non-string key, a non-finite number or an
+unsupported value such as a function also raises a runtime error. A shared list or map can occur
+more than once and is encoded independently each time.
 
 ### fs - File System Modules
 

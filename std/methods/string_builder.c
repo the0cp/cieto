@@ -16,6 +16,26 @@ Value stringBuilderNative(VM* vm, int argCount, Value* args){
     return OBJECT_VAL(newStringBuilder(vm));
 }
 
+void stringBuilderReserve(VM* vm, ObjectStringBuilder* builder, int length){
+    if(length <= builder->capacity){
+        return;
+    }
+
+    int oldCapacity = builder->capacity;
+    int capacity = oldCapacity < 8 ? 8 : oldCapacity;
+    while(capacity < length){
+        capacity = capacity > INT_MAX / 2 ? length : capacity * 2;
+    }
+
+    builder->chars = (char*)reallocate(
+        vm,
+        builder->chars,
+        oldCapacity == 0 ? 0 : (size_t)oldCapacity + 1,
+        (size_t)capacity + 1
+    );
+    builder->capacity = capacity;
+}
+
 Value stringBuilderAppend(VM* vm, int argCount, Value* args){
     ObjectStringBuilder* builder = AS_STRING_BUILDER(args[-1]);
     int length = builder->length;
@@ -38,22 +58,7 @@ Value stringBuilderAppend(VM* vm, int argCount, Value* args){
         return args[-1];
     }
 
-    if(length > builder->capacity){
-        int oldCapacity = builder->capacity;
-        int capacity = oldCapacity < 8 ? 8 : oldCapacity;
-        while(capacity < length){
-            capacity = capacity > INT_MAX / 2 ? length : capacity * 2;
-        }
-
-        builder->chars = (char*)reallocate(
-            vm,
-            builder->chars,
-            oldCapacity == 0 ? 0 : (size_t)oldCapacity + 1,
-            (size_t)capacity + 1
-        );
-        builder->capacity = capacity;
-    }
-
+    stringBuilderReserve(vm, builder, length);
     char* dest = builder->chars + builder->length;
     for(int i = 0; i < argCount; i++){
         ObjectString* part = AS_STRING(args[i]);

@@ -120,6 +120,24 @@ build/release/cieto
 build/release-windows/cieto.exe
 ```
 
+### Running repository tasks
+
+With Cieto 0.4.0 or later on your PATH, run these commands from the repository root.
+On Windows, use an installed copy or a copy outside the build directory so the linker can replace the executable.
+
+```sh
+cieto build.cies build
+cieto build.cies test
+cieto build.cies bench --smoke
+cieto build.cies bench
+cieto build.cies package
+```
+
+`build` configures and builds the `release` preset on Linux or `release-windows` on Windows.
+Run it again after changing sources. The other tasks use the existing build.
+`test` runs CTest. `bench` prints one JSON record per iteration, with one iteration per benchmark in smoke mode.
+`package` uses CPack and the project's install rules to create a ZIP and SHA-256 checksum in `dist/`.
+
 ## Installing
 
 Install Cieto to your local user prefix:

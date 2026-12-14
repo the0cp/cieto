@@ -3,6 +3,8 @@
 
 #include "vm.h"
 
+void stringBuilderReserve(VM* vm, ObjectStringBuilder* builder, int length);
+
 Value stringBuilderNative(VM* vm, int argCount, Value* args);
 Value stringBuilderAppend(VM* vm, int argCount, Value* args);
 Value stringBuilderString(VM* vm, int argCount, Value* args);

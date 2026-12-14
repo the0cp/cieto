@@ -1,0 +1,48 @@
+import "fs";
+import "os";
+import "path";
+import "process";
+
+var root = path.dirname(path.abs(os.argv[0]));
+var windows = path.sep() == "\\";
+var preset = windows ? "release-windows" : "release";
+var buildDir = "build" / preset;
+var cieto = root / buildDir / (windows ? "cieto.exe" : "cieto");
+
+func run(argv) {
+    var result = process.run({
+        argv = argv,
+        cwd = root,
+        stdout = "inherit",
+        stderr = "inherit"
+    });
+    if (!result["ok"]) {
+        os.exit(result["code"]);
+    }
+}
+
+var task = os.argv.size() > 1 ? os.argv[1] : "";
+var smoke = task == "bench" and os.argv.size() == 3 and os.argv[2] == "--smoke";
+if ((os.argv.size() != 2 and !smoke) or
+    (task != "build" and task != "test" and task != "bench" and task != "package")) {
+    print("Usage: cieto build.cies build | test | bench [--smoke] | package");
+    os.exit(64);
+}
+
+if (task == "build") {
+    run(["cmake", "--preset", preset]);
+    run(["cmake", "--build", "--preset", preset]);
+} else if (!fs.exists(cieto)) {
+    print("Run 'cieto build.cies build' first.");
+    os.exit(1);
+} else if (task == "test") {
+    run(["ctest", "--preset", preset, "--no-tests=error"]);
+} else if (task == "bench") {
+    var argv = [cieto, "benchmarks/smoke.cies"];
+    if (smoke) {
+        argv.push("--smoke");
+    }
+    run(argv);
+} else {
+    run(["cpack", "--config", buildDir / "CPackConfig.cmake", "-B", "dist"]);
+}

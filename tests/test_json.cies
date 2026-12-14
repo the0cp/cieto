@@ -1,0 +1,49 @@
+import "assert.cies";
+import "gc";
+import "json";
+
+assert.eq(json.decode(" \r\nnull\t"), null, "JSON null is a value");
+assert.eq(json.encode(true), "true", "JSON boolean");
+assert.eq(json.decode("-1.25E+2"), -125, "JSON signed exponent");
+assert.eq(json.encode([null, false, 12, -0.5, [], {}]), "[null,false,12,-0.5,[],{}]", "Compact JSON");
+assert.eq(json.decode("\"\""), "", "Empty string");
+assert.eq(json.decode("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\""), "\"\\/\b\f\n\r\t", "JSON short escapes");
+assert.eq(json.encode("\0\a\b\f\n\r\t\"\\/"), "\"\\u0000\\u0007\\b\\f\\n\\r\\t\\\"\\\\/\"", "Escape control bytes");
+assert.eq(json.decode("\"a\\u0000b\""), "a\0b", "Embedded NUL");
+assert.eq(json.decode("\"\\u0041\\u00e9\\u4E2d\\uD83D\\uDE80\""), "Aé中🚀", "Unicode and surrogate pairs");
+assert.eq(json.encode("Aé中🚀"), "\"Aé中🚀\"", "Preserve valid UTF-8");
+
+assert.eq(json.encode(0.1), "0.1", "Short decimal when precision permits");
+var numbers = [0.1, 1.2345678901234567, 9007199254740991, 5e-324, 1.7976931348623157e308];
+assert.eq(json.decode(json.encode(numbers)), numbers, "Numbers round trip at double precision");
+
+var obj = json.decode(" { \"a\" : 1, \"\\u0061\" : [null, true], \"b\" : {\"c\": 3} } ");
+assert.eq(obj["a"], [null, true], "Last duplicate key wins after unescaping");
+assert.eq(obj["b"]["c"], 3, "Nested object");
+
+var shared = ["ok", 42];
+var record = {"a\0b": shared, "a": false, "\"\\": shared};
+var copy = json.decode(json.encode(record));
+assert.eq(copy["a\0b"], shared, "NUL in key");
+assert.eq(copy["a"], false, "Keys use full string length");
+assert.eq(copy["\"\\"], shared, "Escaped key and shared list");
+
+var nested = "0";
+for (var i = 0; i < 128; i++) {
+    nested = "[" + nested + "]";
+}
+assert.eq(json.encode(json.decode(nested)), nested, "Nesting limit is inclusive");
+
+var rows = [];
+var index = {};
+for (var i = 0; i < 100; i++) {
+    rows.push({id = i, fields = [true, null, "a\nb", {name = "item-" + i}]});
+    index["row-" + i] = [i];
+}
+var text = json.encode(rows);
+var decoded = json.decode(text);
+var decodedIndex = json.decode(json.encode(index));
+gc.collect();
+assert.eq(decoded.size(), 100, "List growth during decoding");
+assert.eq(decodedIndex["row-86"][0], 86, "Map growth during decoding");
+assert.eq(decoded[99]["fields"][3]["name"], "item-99", "Decoded objects survive GC");
