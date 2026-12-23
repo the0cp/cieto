@@ -830,6 +830,45 @@ import "fs";
 
   - *Errors*: Produces a runtime error if the file cannot be opened, fully written, or closed successfully.
 
+- `fs.copy(source, destination)`
+
+  Copies the bytes of a regular file to a new file in bounded chunks. Returns `true`
+  on success and leaves the source in place. The destination is the full new path.
+  Its parent directory must already exist. An existing destination raises a runtime
+  error, including when it names the source. Copying directories is unsupported.
+  The operation does not promise to preserve timestamps, ownership or other metadata.
+  A failed transfer attempts to remove the incomplete file it created.
+
+- `fs.move(source, destination)`
+
+  Moves a file to a new path on the same filesystem and returns `true`. An existing
+  destination or a cross-filesystem move raises a runtime error.
+  Windows uses [MoveFileEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)
+  with replacement and cross-volume copying disabled. Linux first tries
+  [renameat2](https://man7.org/linux/man-pages/man2/rename.2.html) with `RENAME_NOREPLACE`.
+  Where that operation is unavailable, Cieto tries to create a hard link and then
+  unlink the old name. This fallback requires hard-link support, briefly exposes both
+  names and cannot move directories. Directory moves therefore depend on the platform
+  and filesystem. Code that requires an atomic rename should not rely on this API.
+
+- `fs.stat(path)`
+
+  Returns a Map containing `size` (bytes), `mtime` (whole seconds since the Unix epoch),
+  `isFile` (regular file) and `isDir` (directory). Both flags can be false for special
+  files. Directory sizes are platform-specific. A missing path raises a runtime error.
+
+These three functions accept string paths without embedded NUL bytes. Invalid arguments
+and operating system errors stop the script with a runtime error.
+
+```javascript
+import "fs";
+
+fs.copy("report.json", "report.backup.json");
+fs.move("report.json", "report.final.json");
+var info = fs.stat("report.final.json");
+print(info["size"]);
+```
+
 - `fs.exists(path)`
   
   - *Description*: Checks if a file exists at the given path.

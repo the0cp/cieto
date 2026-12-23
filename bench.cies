@@ -1,0 +1,141 @@
+import "fs";
+import "json";
+import "os";
+import "path";
+import "process";
+
+var root = path.dirname(path.abs(os.argv[0]));
+
+func fail(message) {
+    print(message);
+    os.exit(1);
+}
+
+func measure() {
+    var binary = path.sep() == "\\" ? "build/release-windows/cieto.exe" : "build/release/cieto";
+    if (!fs.exists(root / binary)) {
+        fail("Run 'cieto build.cies build' first.");
+    }
+    var result = process.run({
+        argv = [root / binary, "benchmarks/smoke.cies"],
+        cwd = root,
+        stderr = "inherit"
+    });
+    if (!result["ok"]) {
+        print(result["stdout"]);
+        os.exit(result["code"]);
+    }
+
+    var samples = [];
+    for (var line : result["stdout"].trim().split("\n")) {
+        samples.push(json.decode(line));
+    }
+    return samples;
+}
+
+func findRow(rows, name) {
+    for (var row : rows) {
+        if (row["name"] == name) {
+            return row;
+        }
+    }
+    return null;
+}
+
+func summarize(samples) {
+    if (samples.size() == 0 or samples.size() % 5 != 0) {
+        fail("Expected five steady measurements per benchmark.");
+    }
+
+    var rows = [];
+    for (var i = 0; i < samples.size(); i += 5) {
+        var name = samples[i]["benchmark"];
+        var size = samples[i]["size"];
+        if (name.len() == 0 or size <= 0 or size % 1 != 0) {
+            fail("Expected a benchmark name and a positive integer size.");
+        }
+        if (findRow(rows, name) != null) {
+            fail("Duplicate benchmark " + name);
+        }
+
+        var times = [];
+        for (var j = 0; j < 5; j++) {
+            var s = samples[i + j];
+            var us = s["elapsed_us"];
+            if (s["benchmark"] != name or s["size"] != size or s["mode"] != "steady" or
+                s["iteration"] != j + 1 or s["verified"] != true or us < 0) {
+                fail("Invalid measurement for " + name);
+            }
+
+            # Insert each of the five timings in order to get the median.
+            times.push(us);
+            var k = j;
+            while (k > 0 and times[k - 1] > us) {
+                times[k] = times[k - 1];
+                k--;
+            }
+            times[k] = us;
+        }
+        rows.push({name = name, size = size, median = times[2]});
+    }
+    return rows;
+}
+
+func fixed(n) {
+    var cents = n * 100 + 0.5;
+    cents -= cents % 1;
+    var fraction = cents % 100;
+    return "" + ((cents - fraction) / 100) + (fraction < 10 ? ".0" : ".") + fraction;
+}
+
+func column(text, width) {
+    while (text.len() < width) {
+        text += " ";
+    }
+    return text + "  ";
+}
+
+var argc = os.argv.size();
+var task = argc > 1 ? os.argv[1] : "";
+if (task == "run" and (argc == 2 or argc == 3)) {
+    var output = argc == 3 ? os.argv[2] : root / "build" / "bench.json";
+    var samples = measure();
+    var rows = summarize(samples);
+    fs.write(output, json.encode(samples) + "\n");
+    print(column("Benchmark", 18) + "Median");
+    for (var row : rows) {
+        print(column(row["name"], 18) + fixed(row["median"] / 1000) + " ms");
+    }
+    print("Saved " + output);
+} else if (task == "compare" and (argc == 3 or argc == 4)) {
+    var baseline = summarize(json.decode(fs.read(os.argv[2])));
+    var current = summarize(argc == 4 ? json.decode(fs.read(os.argv[3])) : measure());
+    if (baseline.size() != current.size()) {
+        fail("Benchmark sets differ.");
+    }
+
+    for (var row : current) {
+        var old = findRow(baseline, row["name"]);
+        if (old == null or old["size"] != row["size"]) {
+            fail("Missing or different workload for " + row["name"]);
+        }
+        row["baseline"] = old["median"];
+    }
+
+    print(column("Benchmark", 18) + column("Baseline", 14) + column("Current", 14) + "Change");
+    for (var row : current) {
+        var before = row["baseline"];
+        var after = row["median"];
+        var change = "n/a";
+        if (before > 0) {
+            var percent = (before - after) / before * 100;
+            var sign = percent < 0 ? "-" : "+";
+            change = sign + fixed(percent < 0 ? -percent : percent) + "%";
+        }
+        print(column(row["name"], 18) + column(fixed(before / 1000) + " ms", 14) +
+              column(fixed(after / 1000) + " ms", 14) + change);
+    }
+} else {
+    print("Usage: cieto bench.cies run [output.json] | compare baseline.json [current.json]");
+    os.exit(64);
+}

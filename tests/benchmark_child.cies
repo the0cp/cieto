@@ -1,0 +1,7 @@
+import "../benchmarks/harness.cies";
+
+func work(size) {
+    return size + 1;
+}
+
+harness.run("quote\" slash\\ newline\n", work, 7, 8);

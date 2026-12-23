@@ -30,6 +30,17 @@ void defineCFunc(VM* vm, GlobalEnv* env, const char* name, CFunc func){
     pop(vm);    // key
 }
 
+void mapCString(VM* vm, ObjectMap* map, const char* key, Value value){
+    push(vm, value);
+    ObjectString* keyStr = copyString(vm, key, (int)strlen(key));
+    push(vm, OBJECT_VAL(keyStr));
+
+    tableSet(vm, &map->table, OBJECT_VAL(keyStr), value);
+
+    pop(vm);    // keyStr
+    pop(vm);    // value
+}
+
 static NativeModuleDef nativeModules[] = {
     {"fs", initFsModule},
     {"json", initJsonModule},

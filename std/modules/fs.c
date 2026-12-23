@@ -1,7 +1,9 @@
-#ifndef _WIN32
-#define _DEFAULT_SOURCE
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
 #endif
+#define _FILE_OFFSET_BITS 64
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +13,9 @@
 
 #ifdef _WIN32
 #include <direct.h> // for _mkdir
+#include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 #include "common.h"
@@ -406,6 +411,180 @@ static Value fs_appendFile(VM* vm, int argCount, Value* args){
     return BOOL_VAL(true);
 }
 
+static bool checkPaths(VM* vm, const char* name, int expected, int argCount, Value* args){
+    if(argCount != expected){
+        runtimeError(vm, "%s expects %s.", name, expected == 1 ? "one path" : "two paths");
+        return false;
+    }
+    for(int i = 0; i < argCount; i++){
+        if(!IS_STRING(args[i]) || memchr(AS_CSTRING(args[i]), '\0', AS_STRING(args[i])->length)){
+            runtimeError(vm, "%s expects string paths without null bytes.", name);
+            return false;
+        }
+    }
+    return true;
+}
+
+static Value fs_stat(VM* vm, int argCount, Value* args){
+    if(!checkPaths(vm, "fs.stat", 1, argCount, args)){
+        return NULL_VAL;
+    }
+
+    const char* path = AS_CSTRING(args[0]);
+    struct stat info;
+    if(stat(path, &info) != 0){
+        reportFileError(vm, "Could not stat file", path, errno);
+        return NULL_VAL;
+    }
+
+    ObjectMap* result = newMap(vm);
+    push(vm, OBJECT_VAL(result));
+    mapCString(vm, result, "size", NUM_VAL((double)info.st_size));
+    mapCString(vm, result, "mtime", NUM_VAL((double)info.st_mtime));
+    mapCString(vm, result, "isFile", BOOL_VAL(S_ISREG(info.st_mode)));
+    mapCString(vm, result, "isDir", BOOL_VAL(S_ISDIR(info.st_mode)));
+    pop(vm);
+    return OBJECT_VAL(result);
+}
+
+static Value fs_copy(VM* vm, int argCount, Value* args){
+    if(!checkPaths(vm, "fs.copy", 2, argCount, args)){
+        return NULL_VAL;
+    }
+
+    const char* src = AS_CSTRING(args[0]);
+    const char* dest = AS_CSTRING(args[1]);
+#ifdef _WIN32
+    int input = open(src, O_RDONLY | O_BINARY | O_NOINHERIT);
+#else
+    // Opening a FIFO must not wait for a writer before we can reject it.
+    int input = open(src, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+#endif
+    if(input < 0){
+        reportFileError(vm, "Could not open copy source", src, errno);
+        return NULL_VAL;
+    }
+
+    int output = -1;
+    int error = 0;
+    struct stat info;
+    if(fstat(input, &info) != 0){
+        error = errno;
+        goto cleanup;
+    }
+    if(!S_ISREG(info.st_mode)){
+        error = EINVAL;
+        goto cleanup;
+    }
+
+    // Exclusive creation also protects the source when both paths name it.
+#ifdef _WIN32
+    output = open(dest, O_WRONLY | O_CREAT | O_EXCL | O_BINARY | O_NOINHERIT, S_IREAD | S_IWRITE);
+#else
+    output = open(dest, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, info.st_mode & 0777);
+#endif
+    if(output < 0){
+        error = errno;
+        goto cleanup;
+    }
+
+    char buffer[16384];
+    for(;;){
+        ssize_t count = read(input, buffer, sizeof(buffer));
+        if(count == 0){
+            break;
+        }
+        if(count < 0){
+            if(errno == EINTR){
+                continue;
+            }
+            error = errno;
+            goto cleanup;
+        }
+
+        ssize_t offset = 0;
+        while(offset < count){
+            ssize_t written = write(output, buffer + offset, count - offset);
+            if(written < 0 && errno == EINTR){
+                continue;
+            }
+            if(written <= 0){
+                error = written < 0 ? errno : EIO;
+                goto cleanup;
+            }
+            offset += written;
+        }
+    }
+
+cleanup:
+    if(output >= 0 && close(output) != 0 && !error){
+        error = errno;
+    }
+    if(close(input) != 0 && !error){
+        error = errno;
+    }
+    if(error){
+        if(output >= 0){
+            remove(dest);
+        }
+        runtimeError(vm, "Could not copy '%s' to '%s': %s.", src, dest, strerror(error));
+        return NULL_VAL;
+    }
+    return BOOL_VAL(true);
+}
+
+#ifndef _WIN32
+static int moveNoReplace(const char* src, const char* dest){
+#if defined(__linux__) && defined(RENAME_NOREPLACE)
+    if(renameat2(AT_FDCWD, src, AT_FDCWD, dest, RENAME_NOREPLACE) == 0){
+        return 0;
+    }
+    if(errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP){
+        return errno;
+    }
+#endif
+    // Some filesystems (including WSL's 9p mounts) lack RENAME_NOREPLACE.
+    // link() also refuses an existing destination, but both names briefly exist.
+    if(link(src, dest) != 0){
+        return errno;
+    }
+    if(unlink(src) != 0){
+        int error = errno;
+        unlink(dest);
+        return error;
+    }
+    return 0;
+}
+#endif
+
+static Value fs_move(VM* vm, int argCount, Value* args){
+    if(!checkPaths(vm, "fs.move", 2, argCount, args)){
+        return NULL_VAL;
+    }
+
+    const char* src = AS_CSTRING(args[0]);
+    const char* dest = AS_CSTRING(args[1]);
+#ifdef _WIN32
+    // MoveFileEx can succeed when dest is another hard link to src.
+    if(GetFileAttributesA(dest) != INVALID_FILE_ATTRIBUTES){
+        runtimeError(vm, "Could not move '%s' to '%s': destination already exists.", src, dest);
+        return NULL_VAL;
+    }
+    if(!MoveFileExA(src, dest, 0)){
+        DWORD error = GetLastError();
+        runtimeError(vm, "Could not move '%s' to '%s': Windows error %lu.", src, dest, error);
+        return NULL_VAL;
+    }
+#else
+    int error = moveNoReplace(src, dest);
+    if(error){
+        runtimeError(vm, "Could not move '%s' to '%s': %s.", src, dest, strerror(error));
+        return NULL_VAL;
+    }
+#endif
+    return BOOL_VAL(true);
+}
+
 static Value fs_exists(VM* vm, int argCount, Value* args){
     if(argCount != 1 || !IS_STRING(args[0])){
         runtimeError(vm, "fs.exists expects a single string argument.\n");
@@ -638,6 +817,9 @@ static void scan_dir(VM* vm, const char* baseDir, const char* relDir, ObjectList
 void initFsModule(VM* vm, ObjectModule* module){
     defineCFunc(vm, &module->members, "read", fs_readFile);
     defineCFunc(vm, &module->members, "write", fs_writeFile);
+    defineCFunc(vm, &module->members, "copy", fs_copy);
+    defineCFunc(vm, &module->members, "move", fs_move);
+    defineCFunc(vm, &module->members, "stat", fs_stat);
     defineCFunc(vm, &module->members, "exists", fs_exists);
     defineCFunc(vm, &module->members, "remove", fs_remove);
     defineCFunc(vm, &module->members, "list", fs_listDir);

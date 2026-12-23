@@ -73,18 +73,6 @@ static int countObjects(VM* vm){
     return count;
 }
 
-static void mapCString(VM* vm, ObjectMap* map, const char* key, Value value){
-    push(vm, value);
-
-    ObjectString* keyStr = copyString(vm, key, (int)strlen(key));
-    push(vm, OBJECT_VAL(keyStr));
-
-    tableSet(vm, &map->table, OBJECT_VAL(keyStr), value);
-
-    pop(vm);    // keyStr
-    pop(vm);    // value
-}
-
 static Value gc_stats(VM* vm, int argCount, Value* args){
     if(argCount != 0){
         runtimeError(vm, "gc.stats does not take any arguments.\n");

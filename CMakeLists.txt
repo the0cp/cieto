@@ -249,6 +249,14 @@ if(BUILD_TESTING)
         )
     endforeach()
 
+    # The optimized and unoptimized filesystem tests use the same fixture names.
+    foreach(fs_test IN ITEMS cieto_script_std_fs cieto_script_std_fs_no_opt)
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${fs_test}")
+        set_tests_properties("${fs_test}" PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${fs_test}"
+        )
+    endforeach()
+
     foreach(no_opt IN ITEMS OFF ON)
         if(no_opt)
             set(stdio_modes_test cieto_process_stdio_modes_behavior_no_opt)

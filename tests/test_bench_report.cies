@@ -1,0 +1,59 @@
+import "assert.cies";
+import "fs";
+import "json";
+import "os";
+import "path";
+import "process";
+import "time";
+
+var cieto = os.getenv("CIETO_EXEC");
+var script = path.dirname(path.abs(os.argv[0])) / ".." / "bench.cies";
+var prefix = path.dirname(cieto) / ("bench report " + time.steady());
+var baseline = prefix + " baseline.json";
+var current = prefix + " current.json";
+
+func workload(samples, name, times) {
+    for (var i = 0; i < times.size(); i++) {
+        samples.push({
+            benchmark = name, size = 10, iteration = i + 1,
+            mode = "steady", elapsed_us = times[i], verified = true
+        });
+    }
+}
+
+var old = [];
+workload(old, "first", [9000, 4000, 1000, 5000, 2000]);
+workload(old, "second", [2000; 5]);
+workload(old, "zero", [0; 5]);
+var saved = json.encode(old);
+fs.write(baseline, saved);
+
+var rows = [];
+workload(rows, "second", [3000; 5]);
+workload(rows, "first", [1000, 4000, 7000, 3000, 2000]);
+workload(rows, "zero", [1; 5]);
+var argv = [cieto, script, "compare", baseline, current];
+
+func compare(samples) {
+    fs.write(current, json.encode(samples));
+    return process.run(argv);
+}
+
+var report = compare(rows);
+assert.eq(report["code"], 0, "Compare saved runs with reordered workloads");
+var lines = report["stdout"].split("\n");
+assert.ok(lines[1].find("-50.00%") >= 0, "Longer time is a negative change");
+assert.ok(lines[2].find("4.00 ms") >= 0 and lines[2].find("+25.00%") >= 0, "Compare medians");
+assert.ok(lines[3].find("n/a") >= 0, "Zero baseline has no percentage");
+
+assert.ok(!compare(rows[0:14])["ok"], "Reject incomplete sample groups");
+rows[0]["verified"] = false;
+assert.ok(!compare(rows)["ok"], "Reject unverified results");
+rows[0]["verified"] = true;
+for (var i = 0; i < 5; i++) {
+    rows[i]["size"] = 20;
+}
+assert.ok(!compare(rows)["ok"], "Reject different workload sizes");
+assert.eq(fs.read(baseline), saved, "Comparison preserves the baseline");
+fs.remove(current);
+fs.remove(baseline);

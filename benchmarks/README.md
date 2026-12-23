@@ -6,6 +6,32 @@ measurement, so a faster but incorrect execution is always a failure.
 
 Commands and recorded measurements are maintained in [`RESULTS.md`](RESULTS.md).
 
+## Run and compare the suite
+
+From the repository root, build the current Release binary with `cieto build.cies build`.
+Use a Cieto interpreter with the `json` module to run the report script.
+
+```sh
+cieto bench.cies run build/baseline.json
+# After a change, rebuild the Release binary before comparing.
+cieto bench.cies compare build/baseline.json
+```
+
+`run` prints medians in milliseconds and saves all verified samples as one JSON array.
+The default output is `build/bench.json`. A successful run replaces the selected file.
+Explicit paths are relative to the caller's working directory.
+
+`compare` measures the current build and leaves the baseline untouched. To compare two
+saved runs without starting a benchmark, use `cieto bench.cies compare build/baseline.json build/bench.json`.
+Each workload must have five consecutive steady samples in iteration order. The two
+runs must have the same benchmark names and workload sizes. Use the same machine,
+build options and environment for meaningful comparisons.
+
+The change is `(baseline - current) / baseline * 100` using unrounded medians.
+Positive values mean less time elapsed. A zero baseline displays `n/a`.
+
+## Individual benchmarks and smoke tests
+
 Run one benchmark with a release build:
 
 ```text

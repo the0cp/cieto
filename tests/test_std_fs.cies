@@ -71,6 +71,37 @@ for (var f : files) {
 
 assert.ok(found, "Glob search found the created file");
 
+var dir = fs.stat(".");
+assert.ok(dir["isDir"] and !dir["isFile"], "Stat identifies directories");
+
+# Cross several copy buffers and include binary data and mixed line endings.
+var binary = "A\0B\r\nC\n";
+for (var i = 0; i < 13; i++) {
+    binary += binary;
+}
+binary += "tail";
+fs.write(fname, binary);
+var info = fs.stat(fname);
+assert.ok(info["isFile"] and !info["isDir"], "Stat identifies regular files");
+assert.eq(info["size"], binary.len(), "Stat reports the byte count");
+assert.ok(info["mtime"] > 0, "Stat reports modification time");
+
+var copy = fname + " copy";
+var moved = fname + " moved";
+assert.eq(fs.copy(fname, copy), true, "Copy to a new path");
+assert.ok(fs.read(copy) == binary, "Copy preserves every byte");
+assert.eq(fs.move(copy, moved), true, "Move to a new path");
+assert.ok(!fs.exists(copy), "Move removes the old name");
+assert.ok(fs.read(moved) == binary, "Move preserves the copied bytes");
+fs.write(moved, "changed");
+assert.ok(fs.read(fname) == binary, "Original and copy are independent");
+fs.remove(moved);
+
+fs.write(fname, "");
+fs.copy(fname, copy);
+assert.eq(fs.stat(copy)["size"], 0, "Copy creates an empty file");
+fs.remove(copy);
+
 # Cleanup
 fs.remove(fname);
 assert.ok(!fs.exists(fname), "File removal");

@@ -1,3 +1,4 @@
+import "json";
 import "os";
 import "time";
 
@@ -29,7 +30,14 @@ func run(name, work, size, expected) {
         var elapsedUs = (time.steady() - start) * 1000000;
 
         verify(name, result, expected);
-        print("{\"benchmark\":\"${name}\",\"mode\":\"${mode}\",\"size\":${size},\"iteration\":${i + 1},\"elapsed_us\":${elapsedUs},\"verified\":true}");
+        print(json.encode({
+            benchmark = name,
+            mode = mode,
+            size = size,
+            iteration = i + 1,
+            elapsed_us = elapsedUs,
+            verified = true
+        }));
     }
 
     return result;

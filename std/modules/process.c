@@ -68,18 +68,6 @@ bool appendProcChar(ProcBuffer* buf, char ch){
     return appendProcBuffer(buf, &ch, 1);
 }
 
-static void mapSetVal(VM* vm, ObjectMap* map, const char* key, Value value){
-    push(vm, value);
-
-    ObjectString* keyStr = copyString(vm, key, (int)strlen(key));
-    push(vm, OBJECT_VAL(keyStr));
-
-    tableSet(vm, &map->table, OBJECT_VAL(keyStr), value);
-
-    pop(vm);    // keyStr
-    pop(vm);    // value
-}
-
 static bool strEq(ObjectString* str, const char* text){
     size_t len = strlen(text);
     return str->length == len && memcmp(str->chars, text, len) == 0;
@@ -342,13 +330,13 @@ static Value makeResult(VM* vm, const ProcOpts* opts, const ProcRes* res){
     ObjectMap* result = newMap(vm);
     push(vm, OBJECT_VAL(result));
 
-    mapSetVal(vm, result, "stdout", makeOutput(vm, opts->stdoutMode, &res->out));
-    mapSetVal(vm, result, "stderr", makeOutput(vm, opts->stderrMode, &res->err));
+    mapCString(vm, result, "stdout", makeOutput(vm, opts->stdoutMode, &res->out));
+    mapCString(vm, result, "stderr", makeOutput(vm, opts->stderrMode, &res->err));
 
     Value code = res->timedOut ? NULL_VAL : NUM_VAL((double)res->code);
-    mapSetVal(vm, result, "code", code);
-    mapSetVal(vm, result, "ok", BOOL_VAL(!res->timedOut && res->code == 0));
-    mapSetVal(vm, result, "timedOut", BOOL_VAL(res->timedOut));
+    mapCString(vm, result, "code", code);
+    mapCString(vm, result, "ok", BOOL_VAL(!res->timedOut && res->code == 0));
+    mapCString(vm, result, "timedOut", BOOL_VAL(res->timedOut));
 
     pop(vm);    // result
     return OBJECT_VAL(result);

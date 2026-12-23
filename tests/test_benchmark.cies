@@ -1,0 +1,27 @@
+import "assert.cies";
+import "json";
+import "os";
+import "path";
+import "process";
+
+var child = path.dirname(os.argv[0]) / "benchmark_child.cies";
+var cieto = os.getenv("CIETO_EXEC");
+for (var mode : ["smoke", "steady"]) {
+    var argv = [cieto, child];
+    if (mode == "smoke") {
+        argv.push("--smoke");
+    }
+    var result = process.run(argv);
+    assert.eq(result["code"], 0, "Harness runs successfully");
+    var lines = result["stdout"].trim().split("\n");
+    assert.eq(lines.size(), mode == "smoke" ? 1 : 5, "One JSON line per measured iteration");
+    for (var i = 0; i < lines.size(); i++) {
+        var row = json.decode(lines[i]);
+        assert.eq(row["benchmark"], "quote\" slash\\ newline\n", "Benchmark name survives escaping");
+        assert.eq(row["mode"], mode, "Benchmark mode");
+        assert.eq(row["size"], 7, "Workload size");
+        assert.eq(row["iteration"], i + 1, "Iteration number");
+        assert.ok(row["elapsed_us"] >= 0, "Nonnegative elapsed time");
+        assert.eq(row["verified"], true, "Result verified");
+    }
+}

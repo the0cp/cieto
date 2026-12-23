@@ -11,6 +11,7 @@ typedef struct NativeModuleDef{
 }NativeModuleDef;
 
 void defineCFunc(VM* vm, GlobalEnv* env, const char* name, CFunc func);
+void mapCString(VM* vm, ObjectMap* map, const char* key, Value value);
 
 const NativeModuleDef* findNativeModule(const char* name);
 CFunc findBuiltinMethod(Value receiver, ObjectString* name);
