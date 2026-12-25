@@ -1,0 +1,113 @@
+import "assert.cies";
+import "os";
+import "path";
+import "process";
+import "time";
+
+var child = os.getenv("CIETO_PROCESS_STDIO_CHILD");
+var cieto = os.getenv("CIETO_EXEC");
+var echo = [child, "echo"];
+
+var basic = process.pipeline([[child, "write", "two words"], echo]);
+assert.ok(basic["ok"] and !basic["timedOut"], "two stages succeed");
+assert.eq(basic["stdout"], "two words stdout\n", "the last stage receives the first stage's stdout");
+assert.eq(basic["stages"].size(), 2, "one result per stage");
+assert.eq(basic["stages"][0]["stderr"], "two words stderr\n", "capture stderr separately");
+assert.eq(basic["stages"][1]["stderr"], "", "empty captured stderr");
+for (var stage : basic["stages"]) {
+    assert.ok(stage["started"] and stage["code"] == 0, "successful stage status");
+}
+
+var binary = "a\0b\r\n";
+for (var i = 0; i < 16; i++) {
+    binary += binary;
+}
+var duplex = [child, "duplex"];
+var large = process.pipeline({
+    stages = [duplex, duplex, duplex],
+    stdin = binary,
+    timeout = 10
+});
+assert.ok(large["ok"] and large["stdout"] == binary, "large binary input crosses three stages");
+for (var stage : large["stages"]) {
+    assert.eq(stage["stderr"].len(), 128 * 1024, "drain every stderr while pumping stdin and stdout");
+}
+
+var empty = process.pipeline([echo], {stdin = ""});
+assert.eq(empty["stdout"], "", "an empty string closes the input pipe");
+var discarded = process.pipeline([[child, "write"], echo], {stdout = "discard", stderr = "discard"});
+assert.ok(discarded["ok"], "discard keeps the internal connection");
+assert.eq(discarded["stdout"], null, "no captured final stdout");
+assert.eq(discarded["stages"][0]["stderr"], null, "no captured stage stderr");
+
+var fixture = path.abs("process_fixture/process_child_opts.cies");
+var opts = process.pipeline({
+    stages = [[cieto, fixture], echo],
+    cwd = path.dirname(fixture),
+    env = {CIETO_EXEC = "child override", CIETO_PROCESS_TEST_ENV = "child value with spaces"}
+});
+assert.ok(opts["ok"] and opts["stdout"].find("process child opts") >= 0, "shared cwd and env");
+
+var closed = process.pipeline([echo, [child, "close"]], {stdin = binary, timeout = 3});
+assert.ok(!closed["timedOut"] and closed["stages"][1]["code"] == 0, "downstream may close early");
+
+var exited = process.pipeline([[child, "close"], [child, "exit127"], echo], {stderr = "discard"});
+assert.ok(!exited["ok"] and !exited["timedOut"], "a nonzero middle stage fails the pipeline");
+assert.ok(exited["stages"][1]["started"], "exit 127 can come from a running program");
+assert.eq(exited["stages"][1]["code"], 127, "preserve the middle exit code");
+assert.eq(exited["stages"][2]["code"], 0, "normal failure still lets downstream finish");
+
+var missing = ["cieto_missing_pipeline_command_51862a"];
+var before = time.steady();
+var failed = process.pipeline([[child, "sleep"], missing, echo]);
+assert.ok(time.steady() - before < 3, "failed launch stops earlier stages without an explicit timeout");
+assert.ok(!failed["ok"] and !failed["timedOut"], "launch failure is distinct from timeout");
+assert.ok(failed["stages"][0]["started"], "first stage was launched");
+assert.eq(failed["stages"][0]["code"], null, "cancelled running stage has no exit code");
+assert.ok(!failed["stages"][1]["started"], "failed command was not started");
+assert.eq(failed["stages"][1]["code"], 127, "failed start code");
+assert.ok(failed["stages"][1]["stderr"].find("process.pipeline") >= 0, "report the failed stage");
+assert.ok(!failed["stages"][2]["started"], "later stages are skipped");
+assert.eq(failed["stages"][2]["code"], null, "skipped stage has no exit code");
+var silent = process.pipeline([missing, echo], {stderr = "discard"});
+assert.ok(!silent["stages"][0]["started"] and silent["stages"][0]["stderr"] == null,
+          "start detection is independent of stderr");
+
+var partial = process.pipeline({
+    stages = [[child, "sleep"], [child, "close"]],
+    stdout = "discard",
+    stderr = "discard",
+    timeout = 0.5
+});
+assert.ok(partial["timedOut"] and !partial["ok"], "timeout remains active with no captured output");
+assert.eq(partial["stages"][0]["code"], null, "cancel the unfinished producer");
+assert.eq(partial["stages"][1]["code"], 0, "retain a completed downstream status");
+
+before = time.steady();
+var expired = process.pipeline({
+    stages = [[child, "sleep"], [child, "write-sleep"]],
+    stdin = binary,
+    timeout = 0.5
+});
+assert.ok(time.steady() - before < 3, "one deadline cancels the entire pipeline");
+assert.ok(!expired["ok"] and expired["timedOut"], "timeout while stdin is blocked");
+assert.eq(expired["stdout"], "x", "retain output before timeout");
+for (var stage : expired["stages"]) {
+    assert.eq(stage["code"], null, "timed out stages have no exit code");
+}
+
+var invalid = [
+    ["stages_missing", "requires stages"],
+    ["stages_empty", "stages must not be empty"],
+    ["stage_string", "stage 1 must be a List"],
+    ["stage_empty", "argv must not be empty"],
+    ["stage_null", "argv must not contain null bytes"],
+    ["stage_type", "argv must contain only strings"],
+    ["stages_duplicate", "stages must not be specified twice"],
+    ["pipeline_timeout", "timeout must be finite"]
+];
+for (var item : invalid) {
+    var err = process.run([cieto, "process_child_invalid_opts.cies", item[0]]);
+    assert.ok(!err["ok"] and err["stderr"].find("process.pipeline") >= 0 and
+              err["stderr"].find(item[1]) >= 0, "validate before launch: " + item[0]);
+}

@@ -25,6 +25,10 @@ if(inherited_stdout EQUAL -1 OR inherited_stderr EQUAL -1)
     message(FATAL_ERROR "inherit did not reach the parent\nstdout:\n${output}\nstderr:\n${error}")
 endif()
 
+if(NOT output MATCHES "piped stdout" OR NOT error MATCHES "piped stderr")
+    message(FATAL_ERROR "pipeline did not inherit the parent's output streams")
+endif()
+
 string(FIND "${output}" "mixed-out stdout" mixed_stdout)
 string(FIND "${error}" "mixed-err stderr" mixed_stderr)
 string(FIND "${error}" "mixed-out stderr" leaked_mixed_stderr)

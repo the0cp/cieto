@@ -5,6 +5,22 @@ var mode = os.argv[1];
 
 if (mode == "opts_type") {
     process.run(["unused"], []);
+} else if (mode == "stages_missing") {
+    process.pipeline({cwd = "."});
+} else if (mode == "stages_empty") {
+    process.pipeline([]);
+} else if (mode == "stage_string") {
+    process.pipeline([["unused"], "echo invalid"]);
+} else if (mode == "stage_empty") {
+    process.pipeline([[]]);
+} else if (mode == "stage_null") {
+    process.pipeline([["unused"], ["bad\0command"]]);
+} else if (mode == "stage_type") {
+    process.pipeline([["unused", 1]]);
+} else if (mode == "stages_duplicate") {
+    process.pipeline([["unused"]], {stages = [["unused"]]});
+} else if (mode == "pipeline_timeout") {
+    process.pipeline({stages = [["unused"]], timeout = 0});
 } else if (mode == "argv_missing") {
     process.run({cwd = "."});
 } else if (mode == "argv_type") {

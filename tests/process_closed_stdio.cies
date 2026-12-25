@@ -18,3 +18,7 @@ var discarded = process.run({
     stderr = "discard"
 });
 assert.eq(discarded["code"], 0, "discard works when standard streams are unavailable");
+
+var piped = process.pipeline([[child, "echo"], [child, "echo"]], {stdin = "closed\0stdio"});
+assert.ok(piped["ok"], "pipeline starts when standard streams are unavailable");
+assert.eq(piped["stdout"], "closed\0stdio", "pipeline keeps pipe ends separate from stdio");

@@ -22,6 +22,7 @@ typedef enum{
 }ProcOutputMode;
 
 typedef struct{
+    bool pipeline;
     const char* cwd;
     ObjectMap* env;
     const char* stdinData;
@@ -32,22 +33,29 @@ typedef struct{
 }ProcOpts;
 
 typedef struct{
+    char** argv;
+    ProcBuffer err;
+    bool started;
+    bool hasCode;
     int code;
+}ProcStage;
+
+typedef struct{
+    ProcStage* stages;
+    int count;
     bool timedOut;
     ProcBuffer out;
-    ProcBuffer err;
-}ProcRes;
+}ProcRun;
+
+static inline const char* procName(const ProcOpts* opts){
+    return opts->pipeline ? "process.pipeline" : "process.run";
+}
 
 void freeProcBuffer(ProcBuffer* buf);
 bool appendProcBuffer(ProcBuffer* buf, const char* data, size_t len);
 bool appendProcChar(ProcBuffer* buf, char ch);
 
-bool runProc(
-    VM* vm,
-    char** argv,
-    const ProcOpts* opts,
-    ProcRes* res
-);
+bool runProc(VM* vm, const ProcOpts* opts, ProcRun* run);
 
 void initProcessModule(VM* vm, ObjectModule* module);
 

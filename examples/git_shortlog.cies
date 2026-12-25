@@ -1,0 +1,25 @@
+# Summarize the authors of the last 100 non-merge commits in this repository.
+import "os";
+import "process";
+
+var result = process.pipeline({
+    stages = [
+        ["git", "log", "--no-merges", "--max-count=100"],
+        ["git", "shortlog", "--summary", "--numbered"]
+    ],
+    stdout = "inherit",
+    timeout = 10
+});
+
+if (result["timedOut"]) {
+    print("Git took longer than 10 seconds.");
+    os.exit(1);
+}
+if (!result["ok"]) {
+    for (var stage : result["stages"]) {
+        if (stage["stderr"] != "") {
+            print(stage["stderr"].trim());
+        }
+    }
+    os.exit(1);
+}

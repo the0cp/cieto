@@ -45,10 +45,16 @@ int main(int argc, char** argv){
 #endif
 
     const char* mode = argc > 1 ? argv[1] : "echo";
+    if(strcmp(mode, "exit127") == 0){
+        return 127;
+    }
     if(strcmp(mode, "close") == 0){
         return 0;
     }
-    if(strcmp(mode, "sleep") == 0){
+    if(strcmp(mode, "sleep") == 0 || strcmp(mode, "write-sleep") == 0){
+        if(strcmp(mode, "write-sleep") == 0 && writeBlock(stdout, 'x', 1) != 0){
+            return 1;
+        }
 #ifdef _WIN32
         Sleep(5000);
 #else

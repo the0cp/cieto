@@ -13,7 +13,7 @@ Cieto takes its name from Latin *ciētō*, a future imperative form of *cieō* (
 - Modules
 - Lists, maps, strings, and slicing
 - Small standard library
-- Direct child-process execution with string input, configurable output handling, and timeouts
+- Direct child-process execution and pipelines with string input, configurable output handling, and timeouts
 - Manual / automatic GC modes
 
 See the included `manual.md` for a detailed language reference and usage examples: [https://github.com/the0cp/cieto/blob/master/manual.md](https://github.com/the0cp/cieto/blob/master/manual.md)
@@ -74,6 +74,7 @@ Try more examples:
 ```sh
 ./build/debug/cieto examples/tour.cies
 ./build/debug/cieto examples/file_indexer.cies
+./build/debug/cieto examples/git_shortlog.cies
 ./build/debug/cieto examples/modules/main.cies
 # ...
 ```

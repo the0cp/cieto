@@ -91,4 +91,5 @@ var lingerTimeout = process.run({
 });
 var lingerElapsed = time.steady() - lingerStart;
 assert.eq(lingerTimeout["timedOut"], true, "process.run keeps timeout after child exit");
+assert.eq(lingerTimeout["code"], null, "the timeout result takes precedence over the child's exit");
 assert.ok(lingerElapsed < 2, "process.run bounds inherited pipe lifetime");

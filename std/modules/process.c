@@ -77,7 +77,7 @@ static bool hasNullByte(ObjectString* str){
     return memchr(str->chars, '\0', str->length) != NULL;
 }
 
-static bool checkEnv(VM* vm, ObjectMap* env){
+static bool checkEnv(VM* vm, const char* name, ObjectMap* env){
     for(int i = 0; i < env->table.capacity; i++){
         Entry* entry = &env->table.entries[i];
         if(IS_EMPTY(entry->key)){
@@ -85,12 +85,12 @@ static bool checkEnv(VM* vm, ObjectMap* env){
         }
 
         if(!IS_STRING(entry->key)){
-            runtimeError(vm, "process.run env names must be strings.\n");
+            runtimeError(vm, "%s env names must be strings.\n", name);
             return false;
         }
 
         if(!IS_STRING(entry->value)){
-            runtimeError(vm, "process.run env values must be strings.\n");
+            runtimeError(vm, "%s env values must be strings.\n", name);
             return false;
         }
 
@@ -98,12 +98,12 @@ static bool checkEnv(VM* vm, ObjectMap* env){
         ObjectString* value = AS_STRING(entry->value);
 
         if(key->length == 0 || memchr(key->chars, '=', key->length) != NULL){
-            runtimeError(vm, "process.run env names must be non-empty and must not contain '='.\n");
+            runtimeError(vm, "%s env names must be non-empty and must not contain '='.\n", name);
             return false;
         }
 
         if(hasNullByte(key) || hasNullByte(value)){
-            runtimeError(vm, "process.run env must not contain null bytes.\n");
+            runtimeError(vm, "%s env must not contain null bytes.\n", name);
             return false;
         }
     }
@@ -112,13 +112,13 @@ static bool checkEnv(VM* vm, ObjectMap* env){
 }
 
 typedef struct{
-    ObjectList* argv;
+    ObjectList* commands;
     ProcOpts opts;
 }ProcSpec;
 
-static bool readOutputMode(VM* vm, ObjectString* name, Value value, ProcOutputMode* mode){
+static bool readOutputMode(VM* vm, const char* name, ObjectString* key, Value value, ProcOutputMode* mode){
     if(!IS_STRING(value)){
-        runtimeError(vm, "process.run %.*s must be a string.\n", (int)name->length, name->chars);
+        runtimeError(vm, "%s %.*s must be a string.\n", name, (int)key->length, key->chars);
         return false;
     }
 
@@ -138,14 +138,16 @@ static bool readOutputMode(VM* vm, ObjectString* name, Value value, ProcOutputMo
 
     runtimeError(
         vm,
-        "process.run %.*s must be 'capture', 'inherit', or 'discard'.\n",
-        (int)name->length,
-        name->chars
+        "%s %.*s must be 'capture', 'inherit', or 'discard'.\n",
+        name,
+        (int)key->length,
+        key->chars
     );
     return false;
 }
 
-static bool readSpecMap(VM* vm, ObjectMap* map, ProcSpec* spec){
+static bool readSpecMap(VM* vm, ObjectMap* map, const char* field, ProcSpec* spec){
+    const char* name = procName(&spec->opts);
     for(int i = 0; i < map->table.capacity; i++){
         Entry* entry = &map->table.entries[i];
         if(IS_EMPTY(entry->key)){
@@ -153,54 +155,54 @@ static bool readSpecMap(VM* vm, ObjectMap* map, ProcSpec* spec){
         }
 
         if(!IS_STRING(entry->key)){
-            runtimeError(vm, "process.run option names must be strings.\n");
+            runtimeError(vm, "%s option names must be strings.\n", name);
             return false;
         }
 
         ObjectString* key = AS_STRING(entry->key);
-        if(strEq(key, "argv")){
-            if(spec->argv != NULL){
-                runtimeError(vm, "process.run argv must not be specified twice.\n");
+        if(strEq(key, field)){
+            if(spec->commands != NULL){
+                runtimeError(vm, "%s %s must not be specified twice.\n", name, field);
                 return false;
             }
 
             if(!IS_LIST(entry->value)){
-                runtimeError(vm, "process.run argv must be a List.\n");
+                runtimeError(vm, "%s %s must be a List.\n", name, field);
                 return false;
             }
 
-            spec->argv = AS_LIST(entry->value);
+            spec->commands = AS_LIST(entry->value);
         }else if(strEq(key, "cwd")){
             if(!IS_STRING(entry->value)){
-                runtimeError(vm, "process.run cwd must be a string.\n");
+                runtimeError(vm, "%s cwd must be a string.\n", name);
                 return false;
             }
 
             ObjectString* cwd = AS_STRING(entry->value);
             if(cwd->length == 0){
-                runtimeError(vm, "process.run cwd must not be empty.\n");
+                runtimeError(vm, "%s cwd must not be empty.\n", name);
                 return false;
             }
 
             if(hasNullByte(cwd)){
-                runtimeError(vm, "process.run cwd must not contain null bytes.\n");
+                runtimeError(vm, "%s cwd must not contain null bytes.\n", name);
                 return false;
             }
 
             spec->opts.cwd = cwd->chars;
         }else if(strEq(key, "env")){
             if(!IS_MAP(entry->value)){
-                runtimeError(vm, "process.run env must be a Map.\n");
+                runtimeError(vm, "%s env must be a Map.\n", name);
                 return false;
             }
 
             spec->opts.env = AS_MAP(entry->value);
-            if(!checkEnv(vm, spec->opts.env)){
+            if(!checkEnv(vm, name, spec->opts.env)){
                 return false;
             }
         }else if(strEq(key, "stdin")){
             if(!IS_STRING(entry->value)){
-                runtimeError(vm, "process.run stdin must be a string.\n");
+                runtimeError(vm, "%s stdin must be a string.\n", name);
                 return false;
             }
 
@@ -208,34 +210,34 @@ static bool readSpecMap(VM* vm, ObjectMap* map, ProcSpec* spec){
             spec->opts.stdinData = input->chars;
             spec->opts.stdinLen = input->length;
         }else if(strEq(key, "stdout")){
-            if(!readOutputMode(vm, key, entry->value, &spec->opts.stdoutMode)){
+            if(!readOutputMode(vm, name, key, entry->value, &spec->opts.stdoutMode)){
                 return false;
             }
         }else if(strEq(key, "stderr")){
-            if(!readOutputMode(vm, key, entry->value, &spec->opts.stderrMode)){
+            if(!readOutputMode(vm, name, key, entry->value, &spec->opts.stderrMode)){
                 return false;
             }
         }else if(strEq(key, "timeout")){
             if(!IS_NUM(entry->value)){
-                runtimeError(vm, "process.run timeout must be a number.\n");
+                runtimeError(vm, "%s timeout must be a number.\n", name);
                 return false;
             }
 
             double seconds = AS_NUM(entry->value);
             if(!isfinite(seconds) || seconds <= 0){
-                runtimeError(vm, "process.run timeout must be finite and greater than zero.\n");
+                runtimeError(vm, "%s timeout must be finite and greater than zero.\n", name);
                 return false;
             }
 
             double millis = ceil(seconds * 1000.0);
             if(millis >= UINT32_MAX){
-                runtimeError(vm, "process.run timeout is too large.\n");
+                runtimeError(vm, "%s timeout is too large.\n", name);
                 return false;
             }
 
             spec->opts.timeoutMs = (uint32_t)millis;
         }else{
-            runtimeError(vm, "process.run unknown option '%.*s'.\n", (int)key->length, key->chars);
+            runtimeError(vm, "%s unknown option '%.*s'.\n", name, (int)key->length, key->chars);
             return false;
         }
     }
@@ -244,65 +246,66 @@ static bool readSpecMap(VM* vm, ObjectMap* map, ProcSpec* spec){
 }
 
 static bool readSpec(VM* vm, int argCount, Value* args, ProcSpec* spec){
-    memset(spec, 0, sizeof(ProcSpec));
+    const char* name = procName(&spec->opts);
+    const char* field = spec->opts.pipeline ? "stages" : "argv";
 
-    if(argCount < 1 || argCount > 2){
-        runtimeError(vm, "process.run expects argv or a process config.\n");
-        return false;
-    }
-
-    if(IS_LIST(args[0])){
-        spec->argv = AS_LIST(args[0]);
-    }else if(argCount == 1 && IS_MAP(args[0])){
-        if(!readSpecMap(vm, AS_MAP(args[0]), spec)){
-            return false;
+    ObjectMap* map = NULL;
+    if(argCount == 1 && IS_MAP(args[0])){
+        map = AS_MAP(args[0]);
+    }else if((argCount == 1 || argCount == 2) && IS_LIST(args[0])){
+        spec->commands = AS_LIST(args[0]);
+        if(argCount == 2){
+            if(!IS_MAP(args[1])){
+                runtimeError(vm, "%s opts must be a Map.\n", name);
+                return false;
+            }
+            map = AS_MAP(args[1]);
         }
     }else{
-        runtimeError(vm, "process.run expects argv or a process config.\n");
+        runtimeError(vm, "%s expects %s or a process config.\n", name, field);
         return false;
     }
 
-    if(argCount == 2){
-        if(!IS_MAP(args[1])){
-            runtimeError(vm, "process.run opts must be a Map.\n");
-            return false;
-        }
-        if(!readSpecMap(vm, AS_MAP(args[1]), spec)){
-            return false;
-        }
-    }
-
-    if(spec->argv == NULL){
-        runtimeError(vm, "process.run config requires argv.\n");
+    if(map != NULL && !readSpecMap(vm, map, field, spec)){
         return false;
     }
 
-    if(spec->argv->count == 0){
-        runtimeError(vm, "process.run argv must not be empty.\n");
+    if(spec->commands == NULL){
+        runtimeError(vm, "%s config requires %s.\n", name, field);
+        return false;
+    }
+
+    if(spec->opts.pipeline && spec->commands->count == 0){
+        runtimeError(vm, "process.pipeline stages must not be empty.\n");
         return false;
     }
 
     return true;
 }
 
-static char** makeArgv(VM* vm, ObjectList* list){
+static char** makeArgv(VM* vm, const char* name, ObjectList* list){
+    if(list->count == 0){
+        runtimeError(vm, "%s argv must not be empty.\n", name);
+        return NULL;
+    }
+
     char** argv = (char**)calloc((size_t)list->count + 1, sizeof(char*));
     if(argv == NULL){
-        runtimeError(vm, "process.run could not allocate argv.\n");
+        runtimeError(vm, "%s could not allocate argv.\n", name);
         return NULL;
     }
 
     for(int i = 0; i < list->count; i++){
         if(!IS_STRING(list->items[i])){
             free(argv);
-            runtimeError(vm, "process.run argv must contain only strings.\n");
+            runtimeError(vm, "%s argv must contain only strings.\n", name);
             return NULL;
         }
 
         ObjectString* arg = AS_STRING(list->items[i]);
         if(hasNullByte(arg)){
             free(argv);
-            runtimeError(vm, "process.run argv must not contain null bytes.\n");
+            runtimeError(vm, "%s argv must not contain null bytes.\n", name);
             return NULL;
         }
 
@@ -321,55 +324,106 @@ static Value makeOutput(VM* vm, ProcOutputMode mode, const ProcBuffer* output){
     return OBJECT_VAL(copyString(vm, data, (int)output->len));
 }
 
-static Value makeResult(VM* vm, const ProcOpts* opts, const ProcRes* res){
-    if(res->out.len > INT_MAX || res->err.len > INT_MAX){
-        runtimeError(vm, "process.run output is too large.\n");
-        return NULL_VAL;
+static Value makeResult(VM* vm, const ProcOpts* opts, const ProcRun* run){
+    bool ok = !run->timedOut;
+    for(int i = 0; i < run->count; i++){
+        const ProcStage* stage = &run->stages[i];
+        if(stage->err.len > INT_MAX || run->out.len > INT_MAX){
+            runtimeError(vm, "%s output is too large.\n", procName(opts));
+            return NULL_VAL;
+        }
+        if(!stage->hasCode || stage->code != 0){
+            ok = false;
+        }
     }
 
     ObjectMap* result = newMap(vm);
     push(vm, OBJECT_VAL(result));
+    mapCString(vm, result, "stdout", makeOutput(vm, opts->stdoutMode, &run->out));
+    mapCString(vm, result, "ok", BOOL_VAL(ok));
+    mapCString(vm, result, "timedOut", BOOL_VAL(run->timedOut));
 
-    mapCString(vm, result, "stdout", makeOutput(vm, opts->stdoutMode, &res->out));
-    mapCString(vm, result, "stderr", makeOutput(vm, opts->stderrMode, &res->err));
+    ObjectList* stages = NULL;
+    if(opts->pipeline){
+        stages = newList(vm);
+        mapCString(vm, result, "stages", OBJECT_VAL(stages));
+    }
 
-    Value code = res->timedOut ? NULL_VAL : NUM_VAL((double)res->code);
-    mapCString(vm, result, "code", code);
-    mapCString(vm, result, "ok", BOOL_VAL(!res->timedOut && res->code == 0));
-    mapCString(vm, result, "timedOut", BOOL_VAL(res->timedOut));
+    for(int i = 0; i < run->count; i++){
+        const ProcStage* stage = &run->stages[i];
+        ObjectMap* entry = result;
+        if(stages != NULL){
+            entry = newMap(vm);
+            push(vm, OBJECT_VAL(entry));
+            appendToList(vm, stages, OBJECT_VAL(entry));
+            pop(vm);
+            mapCString(vm, entry, "started", BOOL_VAL(stage->started));
+        }
+        bool hasCode = stage->hasCode && (opts->pipeline || !run->timedOut);
+        Value code = hasCode ? NUM_VAL((double)stage->code) : NULL_VAL;
+        mapCString(vm, entry, "code", code);
+        mapCString(vm, entry, "stderr", makeOutput(vm, opts->stderrMode, &stage->err));
+    }
 
-    pop(vm);    // result
+    pop(vm);
     return OBJECT_VAL(result);
 }
 
-static Value process_run(VM* vm, int argCount, Value* args){
-    ProcSpec spec;
+static Value execute(VM* vm, int argCount, Value* args, bool pipeline){
+    ProcSpec spec = {.opts.pipeline = pipeline};
     if(!readSpec(vm, argCount, args, &spec)){
         return NULL_VAL;
     }
 
-    char** argv = makeArgv(vm, spec.argv);
-    if(argv == NULL){
+    const char* name = procName(&spec.opts);
+    ProcRun run = {.count = pipeline ? spec.commands->count : 1};
+    run.stages = calloc((size_t)run.count, sizeof(ProcStage));
+    if(run.stages == NULL){
+        runtimeError(vm, "%s could not allocate stages.\n", name);
         return NULL_VAL;
     }
 
-    ProcRes res = {.code = -1};
-
-    bool ok = runProc(vm, argv, &spec.opts, &res);
-    free(argv);
-
-    if(!ok){
-        freeProcBuffer(&res.out);
-        freeProcBuffer(&res.err);
-        return NULL_VAL;
+    Value result = NULL_VAL;
+    // Validate every argv before starting any program.
+    for(int i = 0; i < run.count; i++){
+        ObjectList* argv = spec.commands;
+        if(pipeline){
+            Value stage = spec.commands->items[i];
+            if(!IS_LIST(stage)){
+                runtimeError(vm, "process.pipeline stage %d must be a List.\n", i);
+                goto cleanup;
+            }
+            argv = AS_LIST(stage);
+        }
+        run.stages[i].argv = makeArgv(vm, name, argv);
+        if(run.stages[i].argv == NULL){
+            goto cleanup;
+        }
     }
 
-    Value result = makeResult(vm, &spec.opts, &res);
-    freeProcBuffer(&res.out);
-    freeProcBuffer(&res.err);
+    if(runProc(vm, &spec.opts, &run)){
+        result = makeResult(vm, &spec.opts, &run);
+    }
+
+cleanup:
+    for(int i = 0; i < run.count; i++){
+        free(run.stages[i].argv);
+        freeProcBuffer(&run.stages[i].err);
+    }
+    free(run.stages);
+    freeProcBuffer(&run.out);
     return result;
+}
+
+static Value process_run(VM* vm, int argCount, Value* args){
+    return execute(vm, argCount, args, false);
+}
+
+static Value process_pipeline(VM* vm, int argCount, Value* args){
+    return execute(vm, argCount, args, true);
 }
 
 void initProcessModule(VM* vm, ObjectModule* module){
     defineCFunc(vm, &module->members, "run", process_run);
+    defineCFunc(vm, &module->members, "pipeline", process_pipeline);
 }

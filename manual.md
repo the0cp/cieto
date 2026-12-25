@@ -979,7 +979,7 @@ import "os";
 
 ### process - Child Process Module
 
-The `process` module runs a program directly without invoking a shell. Standard output and standard error are captured separately.
+The `process` module runs programs directly from argument lists. It can connect programs with OS pipes. Standard output and standard error are captured separately by default.
 
 #### Import
 
@@ -987,7 +987,7 @@ The `process` module runs a program directly without invoking a shell. Standard 
 import "process";
 ```
 
-#### Functions
+#### Running one program
 
 - `process.run(argv)`
 
@@ -1077,6 +1077,57 @@ When `stdin` is a String, `process.run` writes its bytes and then closes the chi
 When a timeout expires, `process.run` terminates the process scope it created, including child processes that remain in its Windows Job or POSIX process group.
 
 All forms return a Map with `code`, `ok`, `timedOut`, `stdout`, and `stderr` fields. On timeout, `timedOut` is `true`, `ok` is `false`, and `code` is `null`; output captured before termination is preserved.
+
+#### Connecting programs
+
+`process.pipeline(stages)`, `process.pipeline(stages, opts)` and `process.pipeline(config)`
+run a sequence of programs concurrently. Each stage receives the previous stage's stdout
+on stdin through an OS pipe. Only the final stdout is available to the script.
+The `|>` operator still passes a value to a function.
+
+`stages` must be a non-empty List of non-empty argument lists. Every argument must be
+a String without null bytes. Cieto checks all arguments before it starts any program.
+The config form requires the `stages` field.
+
+```javascript
+import "process";
+
+var result = process.pipeline({
+    stages = [
+        ["git", "log", "--no-merges", "--max-count=100"],
+        ["git", "shortlog", "--summary", "--numbered"]
+    ],
+    timeout = 10
+});
+if (result["ok"]) {
+    print(result["stdout"]);
+}
+```
+
+The options follow `process.run`. `cwd` and `env` apply to all stages. `stdin` supplies
+bytes to the first stage, which otherwise inherits the parent's input. `stdout` selects
+the final output mode. `stderr` selects the same mode for every stage, with separate
+buffers for captured errors. Each output mode defaults to `"capture"`.
+
+The result is a Map with four fields.
+
+| Field | Meaning |
+|---|---|
+| `ok` | True when every stage exited with code 0 and the pipeline did not time out. |
+| `timedOut` | True when the shared deadline expired. |
+| `stdout` | Captured final output, including bytes collected before a timeout, or `null` for `"inherit"` and `"discard"`. |
+| `stages` | One Map per requested command in input order. Each contains `started`, `code` and `stderr`. |
+
+A nonzero exit lets other stages finish. For example, a program that exits with code 127
+has `started = true`. A missing program has `started = false` and `code = 127` even if
+stderr is discarded. On launch failure, Cieto stops running stages and skips later ones.
+Skipped stages have `started = false` and `code = null`. A running stage stopped by Cieto
+also has `code = null`. A completed stage keeps its exit code. Each `stderr` is a String
+in capture mode and `null` otherwise.
+
+`timeout` is a single budget in seconds for the whole pipeline, including startup.
+Cieto manages all stages in a Windows Job or POSIX process group and stops remaining
+members on cleanup. Interrupting the CLI cancels the pipeline. The call is synchronous.
 
 ### time - Time Module
 

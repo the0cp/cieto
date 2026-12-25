@@ -21,19 +21,12 @@
 
 extern char** environ;
 
-typedef enum{
-    READ_OK,
-    READ_EOF,
-    READ_ERROR,
-    READ_NOMEM
-}ReadRes;
-
 typedef struct{
     char** items;
     size_t count;
 }EnvList;
 
-static void writeChildErr(int fd, const char* text, size_t len){
+static void writeChildData(int fd, const char* text, size_t len){
     while(len > 0){
         ssize_t wrote = write(fd, text, len);
         if(wrote > 0){
@@ -78,7 +71,8 @@ static bool makeProcPipe(int fds[2]){
         return false;
     }
 
-    if(moveFdAboveStdio(&fds[0]) && moveFdAboveStdio(&fds[1])){
+    if(moveFdAboveStdio(&fds[0]) && moveFdAboveStdio(&fds[1]) &&
+       fcntl(fds[0], F_SETFD, FD_CLOEXEC) == 0 && fcntl(fds[1], F_SETFD, FD_CLOEXEC) == 0){
         return true;
     }
 
@@ -159,7 +153,7 @@ static bool appendEnv(EnvList* list, ObjectString* key, ObjectString* value){
     return true;
 }
 
-static bool buildEnv(VM* vm, ObjectMap* env, EnvList* list){
+static bool buildEnv(VM* vm, const char* name, ObjectMap* env, EnvList* list){
     list->items = NULL;
     list->count = 0;
     if(env == NULL || env->table.count == 0){
@@ -172,7 +166,7 @@ static bool buildEnv(VM* vm, ObjectMap* env, EnvList* list){
     }
 
     if(inherited > SIZE_MAX - (size_t)env->table.count - 1){
-        runtimeError(vm, "process.run environment is too large.\n");
+        runtimeError(vm, "%s environment is too large.\n", name);
         return false;
     }
 
@@ -181,7 +175,7 @@ static bool buildEnv(VM* vm, ObjectMap* env, EnvList* list){
         sizeof(char*)
     );
     if(list->items == NULL){
-        runtimeError(vm, "process.run could not allocate the environment.\n");
+        runtimeError(vm, "%s could not allocate the environment.\n", name);
         return false;
     }
 
@@ -193,7 +187,7 @@ static bool buildEnv(VM* vm, ObjectMap* env, EnvList* list){
         char* copy = strdup(environ[i]);
         if(copy == NULL){
             envListFree(list);
-            runtimeError(vm, "process.run could not allocate the environment.\n");
+            runtimeError(vm, "%s could not allocate the environment.\n", name);
             return false;
         }
         list->items[list->count++] = copy;
@@ -206,7 +200,7 @@ static bool buildEnv(VM* vm, ObjectMap* env, EnvList* list){
         }
         if(!appendEnv(list, AS_STRING(entry->key), AS_STRING(entry->value))){
             envListFree(list);
-            runtimeError(vm, "process.run could not allocate the environment.\n");
+            runtimeError(vm, "%s could not allocate the environment.\n", name);
             return false;
         }
     }
@@ -214,28 +208,17 @@ static bool buildEnv(VM* vm, ObjectMap* env, EnvList* list){
     return true;
 }
 
-static ReadRes readReadyFd(int fd, ProcBuffer* buf){
+static ssize_t readOutput(int fd, ProcBuffer* buf){
     char chunk[4096];
-
-    for(;;){
-        ssize_t got = read(fd, chunk, sizeof(chunk));
-        if(got > 0){
-            if(!appendProcBuffer(buf, chunk, (size_t)got)){
-                return READ_NOMEM;
-            }
-            return READ_OK;
-        }
-
-        if(got == 0){
-            return READ_EOF;
-        }
-
-        if(errno == EINTR){
-            continue;
-        }
-
-        return READ_ERROR;
+    ssize_t got;
+    do{
+        got = read(fd, chunk, sizeof(chunk));
+    }while(got < 0 && errno == EINTR);
+    if(got > 0 && !appendProcBuffer(buf, chunk, (size_t)got)){
+        errno = ENOMEM;
+        return -1;
     }
+    return got;
 }
 
 static ssize_t writeInput(int fd, const char* data, size_t len){
@@ -298,359 +281,461 @@ static int procExitCode(int status){
     return -1;
 }
 
-static bool monotonicMs(VM* vm, uint64_t* millis){
+typedef struct{
+    ProcRun* run;
+    pid_t* pids;
+    pid_t pgid;
+    int live;
+    // stdin writer, final stdout reader, then one stderr reader per stage.
+    struct pollfd* fds;
+    uint64_t deadline;
+    const sigset_t* previousMask;
+}ProcGroup;
+
+static bool monotonicMs(uint64_t* millis){
     struct timespec now;
     if(clock_gettime(CLOCK_MONOTONIC, &now) != 0){
-        runtimeError(vm, "process.run could not read the monotonic clock: %s.\n", strerror(errno));
         return false;
     }
-
     *millis = (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
     return true;
 }
 
-static pid_t waitProc(VM* vm, pid_t pid, int* status, int opts){
-    pid_t waited;
-    do{
-        waited = waitpid(pid, status, opts);
-    }while(waited < 0 && errno == EINTR);
-
-    if(waited < 0){
-        runtimeError(vm, "process.run could not wait for process: %s.\n", strerror(errno));
+// Check cancellation during both launch and I/O, even when no pipe is ready.
+static bool waitInterval(ProcGroup* group, int* waitMs){
+    *waitMs = group->pgid != 0 || group->deadline != 0 || group->previousMask != NULL ? 20 : -1;
+    if(group->previousMask != NULL){
+        sigset_t pending;
+        if(sigpending(&pending) != 0){
+            return false;
+        }
+        if((sigismember(&pending, SIGINT) && !sigismember(group->previousMask, SIGINT)) ||
+           (sigismember(&pending, SIGTERM) && !sigismember(group->previousMask, SIGTERM))){
+            errno = EINTR;
+            return false;
+        }
     }
-    return waited;
+    if(group->deadline != 0){
+        uint64_t now;
+        if(!monotonicMs(&now)){
+            return false;
+        }
+        if(now >= group->deadline){
+            group->run->timedOut = true;
+            *waitMs = 0;
+        }else if(group->deadline - now < 20){
+            *waitMs = (int)(group->deadline - now);
+        }
+    }
+    return true;
 }
 
-static bool killProc(pid_t pid){
-    if(kill(-pid, SIGKILL) == 0){
+static _Noreturn void failStart(int report, unsigned char code, const char* message){
+    const char* prefix = report >= 0 ? "process.pipeline: " : "process.run: ";
+    writeChildData(STDERR_FILENO, prefix, strlen(prefix));
+    writeChildData(STDERR_FILENO, message, strlen(message));
+    if(report >= 0){
+        writeChildData(report, (const char*)&code, 1);
+    }
+    _exit(code);
+}
+
+// Successful exec closes the report pipe. A program that exits 127 has still started.
+static bool confirmStart(ProcGroup* group, ProcStage* stage, int fd){
+    struct pollfd report = {fd, POLLIN, 0};
+    for(;;){
+        int waitMs;
+        if(!waitInterval(group, &waitMs)){
+            return false;
+        }
+        int ready = poll(&report, 1, waitMs);
+        if(ready == 0 && group->run->timedOut){
+            return true;
+        }
+        if(ready == 0 || (ready < 0 && errno == EINTR)){
+            continue;
+        }
+        if(ready < 0){
+            return false;
+        }
+
+        unsigned char code;
+        ssize_t size = read(fd, &code, 1);
+        if(size < 0 && errno == EINTR){
+            continue;
+        }
+        if(size < 0){
+            return false;
+        }
+        stage->started = size == 0;
+        if(!stage->started){
+            stage->code = code;
+            stage->hasCode = true;
+        }
+        return true;
+    }
+}
+
+static bool reapChildren(ProcGroup* group, int flags, bool recordCodes){
+    for(int i = 0; i < group->run->count; i++){
+        pid_t pid = group->pids[i];
+        if(pid == 0){
+            continue;
+        }
+        int status;
+        pid_t waited;
+        do{
+            waited = waitpid(pid, &status, flags);
+        }while(waited < 0 && errno == EINTR);
+        if(waited == 0){
+            continue;
+        }
+        if(waited < 0){
+            return false;
+        }
+        group->pids[i] = 0;
+        group->live--;
+        ProcStage* stage = &group->run->stages[i];
+        if(recordCodes && stage->started){
+            stage->code = procExitCode(status);
+            stage->hasCode = true;
+        }
+    }
+    return true;
+}
+
+static bool stopGroup(ProcGroup* group){
+    if(group->pgid != 0){
+        if(kill(-group->pgid, SIGKILL) != 0 && errno != ESRCH){
+            return false;
+        }
+        group->pgid = 0;
+    }
+    if(group->live == 0){
         return true;
     }
 
-    return kill(pid, SIGKILL) == 0 || errno == ESRCH;
-}
-
-static bool collectProc(
-    VM* vm,
-    pid_t pid,
-    int inFd,
-    int outFd,
-    int errFd,
-    const ProcOpts* opts,
-    ProcRes* res
-){
-    bool ok = true;
-    bool reaped = false;
-    bool hasDeadline = opts->timeoutMs > 0;
-    int status = 0;
-    uint64_t deadline = 0;
-
-    if(hasDeadline){
-        if(!monotonicMs(vm, &deadline)){
-            killProc(pid);
-            waitProc(vm, pid, &status, 0);
-            if(inFd >= 0){
-                close(inFd);
-            }
-            closeFd(outFd);
-            closeFd(errFd);
+    // A child can fail before joining its group. Never signal an already reaped PID.
+    for(int i = 0; i < group->run->count; i++){
+        pid_t pid = group->pids[i];
+        if(pid > 0 && kill(pid, SIGKILL) != 0 && errno != ESRCH){
             return false;
         }
-        deadline += opts->timeoutMs;
+    }
+    return reapChildren(group, 0, false);
+}
+
+static bool collectProc(ProcGroup* group, const ProcOpts* opts, bool cancelled){
+    ProcRun* run = group->run;
+    struct pollfd* fds = group->fds;
+    size_t count = (size_t)run->count + 2;
+    size_t openPipes = 0;
+    for(size_t i = 0; i < count; i++){
+        if(fds[i].fd >= 0){
+            openPipes++;
+        }
     }
 
     size_t inputOffset = 0;
-    while(inFd >= 0 || outFd >= 0 || errFd >= 0 || (hasDeadline && !reaped)){
-        uint64_t remaining = 0;
-        if(hasDeadline){
-            if(!reaped){
-                pid_t waited = waitProc(vm, pid, &status, WNOHANG);
-                if(waited < 0){
-                    ok = false;
+    while(openPipes > 0 || group->live > 0){
+        if(group->live > 0){
+            int flags = group->pgid == 0 && openPipes == 0 ? 0 : WNOHANG;
+            if(!reapChildren(group, flags, true)){
+                return false;
+            }
+            if(group->live == 0){
+                // Descendants may still own the captured streams.
+                if(!stopGroup(group)){
+                    return false;
+                }
+                if(openPipes == 0){
                     break;
                 }
-                if(waited == pid){
-                    reaped = true;
-                    kill(-pid, SIGKILL);
-                }
-            }
-
-            if(inFd < 0 && outFd < 0 && errFd < 0 && reaped){
-                break;
-            }
-
-            uint64_t now;
-            if(!monotonicMs(vm, &now)){
-                ok = false;
-                break;
-            }
-            if(now >= deadline){
-                if(!res->timedOut && !reaped){
-                    if(!killProc(pid)){
-                        runtimeError(vm, "process.run could not terminate timed out process: %s.\n", strerror(errno));
-                        ok = false;
-                        break;
-                    }
-                    if(waitProc(vm, pid, &status, 0) < 0){
-                        ok = false;
-                        break;
-                    }
-                    reaped = true;
-                }
-                res->timedOut = true;
-                if(inFd >= 0){
-                    close(inFd);
-                    inFd = -1;
-                }
-                remaining = 0;
-            }else{
-                remaining = deadline - now;
             }
         }
 
-        struct pollfd fds[3] = {
-            {inFd, POLLOUT, 0},
-            {outFd, POLLIN, 0},
-            {errFd, POLLIN, 0}
-        };
-        int waitMs = hasDeadline ? (int)(remaining < 20 ? remaining : 20) : -1;
-        int ready = poll(fds, 3, waitMs);
-        if(ready < 0){
-            if(errno == EINTR){
-                continue;
+        int waitMs = 0;
+        if(!cancelled && !waitInterval(group, &waitMs)){
+            return false;
+        }
+        if(cancelled || run->timedOut){
+            cancelled = true;
+            if(!stopGroup(group)){
+                return false;
             }
-            runtimeError(vm, "process.run failed while communicating with process: %s.\n", strerror(errno));
-            ok = false;
-            break;
+            if(fds[0].fd >= 0){
+                close(fds[0].fd);
+                fds[0].fd = -1;
+                openPipes--;
+            }
+            waitMs = 0;
+        }
+
+        int ready = poll(fds, count, waitMs);
+        if(ready < 0 && errno == EINTR){
+            continue;
+        }
+        if(ready < 0){
+            return false;
         }
         if(ready == 0){
-            if(res->timedOut){
+            if(cancelled){
                 break;
             }
             continue;
         }
 
-        if((fds[0].revents | fds[1].revents | fds[2].revents) & POLLNVAL){
-            runtimeError(vm, "process.run encountered an invalid process pipe.\n");
-            ok = false;
-            break;
-        }
-
-        if(inFd >= 0 && (fds[0].revents & (POLLOUT | POLLERR | POLLHUP))){
-            size_t remaining = opts->stdinLen - inputOffset;
-            size_t size = remaining < 64 * 1024 ? remaining : 64 * 1024;
-            ssize_t wrote = writeInput(
-                inFd,
-                opts->stdinData + inputOffset,
-                size
-            );
-            if(wrote > 0){
-                inputOffset += (size_t)wrote;
-                if(inputOffset == opts->stdinLen){
-                    close(inFd);
-                    inFd = -1;
+        for(size_t i = 0; i < count; i++){
+            struct pollfd* pipe = &fds[i];
+            if(pipe->revents == 0){
+                continue;
+            }
+            if(pipe->revents & POLLNVAL){
+                errno = EBADF;
+                return false;
+            }
+            if(i == 0){
+                size_t left = opts->stdinLen - inputOffset;
+                size_t size = left < 64 * 1024 ? left : 64 * 1024;
+                ssize_t wrote = writeInput(pipe->fd, opts->stdinData + inputOffset, size);
+                if(wrote > 0){
+                    inputOffset += (size_t)wrote;
+                    if(inputOffset < opts->stdinLen){
+                        continue;
+                    }
+                }else if(errno == EAGAIN || errno == EWOULDBLOCK){
+                    continue;
+                }else if(errno != EPIPE && errno != ECONNRESET){
+                    return false;
                 }
-            }else if(wrote < 0 && (errno == EPIPE || errno == ECONNRESET)){
-                close(inFd);
-                inFd = -1;
-            }else if(wrote < 0 && errno != EAGAIN && errno != EWOULDBLOCK){
-                runtimeError(vm, "process.run failed while writing stdin: %s.\n", strerror(errno));
-                ok = false;
-                break;
+            }else{
+                ProcBuffer* buf = i == 1 ? &run->out : &run->stages[i - 2].err;
+                ssize_t got = readOutput(pipe->fd, buf);
+                if(got > 0){
+                    continue;
+                }
+                if(got < 0){
+                    return false;
+                }
             }
-        }
-
-        if(outFd >= 0 && (fds[1].revents & (POLLIN | POLLERR | POLLHUP))){
-            ReadRes readRes = readReadyFd(outFd, &res->out);
-            if(readRes == READ_EOF){
-                close(outFd);
-                outFd = -1;
-            }else if(readRes == READ_NOMEM){
-                runtimeError(vm, "process.run could not allocate stdout.\n");
-                ok = false;
-                break;
-            }else if(readRes == READ_ERROR){
-                runtimeError(vm, "process.run failed while reading stdout.\n");
-                ok = false;
-                break;
-            }
-        }
-
-        if(errFd >= 0 && (fds[2].revents & (POLLIN | POLLERR | POLLHUP))){
-            ReadRes readRes = readReadyFd(errFd, &res->err);
-            if(readRes == READ_EOF){
-                close(errFd);
-                errFd = -1;
-            }else if(readRes == READ_NOMEM){
-                runtimeError(vm, "process.run could not allocate stderr.\n");
-                ok = false;
-                break;
-            }else if(readRes == READ_ERROR){
-                runtimeError(vm, "process.run failed while reading stderr.\n");
-                ok = false;
-                break;
-            }
+            close(pipe->fd);
+            pipe->fd = -1;
+            openPipes--;
         }
     }
-
-    if(inFd >= 0){
-        close(inFd);
-    }
-    if(outFd >= 0){
-        close(outFd);
-    }
-    if(errFd >= 0){
-        close(errFd);
-    }
-
-    if(!reaped){
-        if(!ok){
-            killProc(pid);
-        }
-        if(waitProc(vm, pid, &status, 0) < 0){
-            ok = false;
-        }
-    }
-
-    if(ok && !res->timedOut){
-        res->code = procExitCode(status);
-    }
-
-    return ok;
+    return true;
 }
 
-bool runProc(
-    VM* vm,
-    char** argv,
+static bool startStage(
+    ProcGroup* group,
     const ProcOpts* opts,
-    ProcRes* res
+    char** env,
+    int index,
+    int* input,
+    int nullFd
 ){
-    EnvList env = {0};
-    if(!buildEnv(vm, opts->env, &env)){
-        return false;
-    }
-
-    int outPipe[2] = {-1, -1};
-    int errPipe[2] = {-1, -1};
-    int inPipe[2] = {-1, -1};
-    int nullFd = -1;
-    bool hasInput = opts->stdinData != NULL;
-    bool captureOut = opts->stdoutMode == PROC_OUTPUT_CAPTURE;
+    ProcStage* stage = &group->run->stages[index];
+    bool last = index == group->run->count - 1;
+    bool captureOut = !last || opts->stdoutMode == PROC_OUTPUT_CAPTURE;
     bool captureErr = opts->stderrMode == PROC_OUTPUT_CAPTURE;
-    const char* failure = NULL;
-    int error = 0;
+    int out[2] = {-1, -1};
+    int err[2] = {-1, -1};
+    int report[2] = {-1, -1};
+    int error;
+    bool ok = false;
 
-    if(captureOut && !makeProcPipe(outPipe)){
-        failure = "create stdout pipe";
-        error = errno;
-        goto cleanup;
-    }
-
-    if(captureErr && !makeProcPipe(errPipe)){
-        failure = "create stderr pipe";
-        error = errno;
-        goto cleanup;
-    }
-
-    if((opts->stdoutMode == PROC_OUTPUT_DISCARD ||
-        opts->stderrMode == PROC_OUTPUT_DISCARD) && (nullFd = openNullOutput()) < 0){
-        failure = "open /dev/null";
-        error = errno;
-        goto cleanup;
-    }
-
-    if(hasInput && !makeProcPipe(inPipe)){
-        failure = "create stdin pipe";
-        error = errno;
-        goto cleanup;
-    }
-
-    if(hasInput && !setNonBlocking(inPipe[1])){
-        failure = "configure stdin pipe";
-        error = errno;
+    if((captureOut && !makeProcPipe(out)) ||
+       (captureErr && !makeProcPipe(err)) ||
+       (opts->pipeline && !makeProcPipe(report))){
         goto cleanup;
     }
 
     pid_t pid = fork();
     if(pid < 0){
-        failure = "fork";
-        error = errno;
         goto cleanup;
     }
-
     if(pid == 0){
-        int outFd = captureOut ? outPipe[1] :
-            opts->stdoutMode == PROC_OUTPUT_DISCARD ? nullFd : STDOUT_FILENO;
-        int errFd = captureErr ? errPipe[1] :
-            opts->stderrMode == PROC_OUTPUT_DISCARD ? nullFd : STDERR_FILENO;
+        int outFd = captureOut ? out[1] : opts->stdoutMode == PROC_OUTPUT_DISCARD ? nullFd : -1;
+        int errFd = captureErr ? err[1] : opts->stderrMode == PROC_OUTPUT_DISCARD ? nullFd : -1;
 
-        if((opts->stderrMode != PROC_OUTPUT_INHERIT && !dupFd(errFd, STDERR_FILENO)) ||
-            (hasInput && !dupFd(inPipe[0], STDIN_FILENO)) ||
-            (opts->stdoutMode != PROC_OUTPUT_INHERIT && !dupFd(outFd, STDOUT_FILENO))){
-            const char msg[] = "process.run: failed to redirect process streams\n";
-            writeChildErr(STDERR_FILENO, msg, sizeof(msg) - 1);
-            _exit(126);
-        }
-
-        closeFd(outPipe[0]);
-        closeFd(outPipe[1]);
-        closeFd(errPipe[0]);
-        closeFd(errPipe[1]);
-        if(hasInput){
-            close(inPipe[0]);
-            close(inPipe[1]);
+        // dup2 removes FD_CLOEXEC only on the three streams this stage owns.
+        if((errFd >= 0 && !dupFd(errFd, STDERR_FILENO)) ||
+           (*input >= 0 && !dupFd(*input, STDIN_FILENO)) ||
+           (outFd >= 0 && !dupFd(outFd, STDOUT_FILENO))){
+            failStart(report[1], 126, "failed to redirect process streams\n");
         }
         closeFd(nullFd);
-
-        if(opts->timeoutMs > 0 && setpgid(0, 0) != 0){
-            const char msg[] = "process.run: failed to create process group\n";
-            writeChildErr(STDERR_FILENO, msg, sizeof(msg) - 1);
-            _exit(126);
+        if((opts->pipeline || opts->timeoutMs > 0) && setpgid(0, group->pgid) != 0){
+            failStart(report[1], 126, "failed to create process group\n");
         }
-
+        if(group->previousMask != NULL && sigprocmask(SIG_SETMASK, group->previousMask, NULL) != 0){
+            failStart(report[1], 126, "failed to restore signal mask\n");
+        }
         if(opts->cwd != NULL && chdir(opts->cwd) != 0){
-            const char msg[] = "process.run: failed to enter cwd\n";
-            writeChildErr(STDERR_FILENO, msg, sizeof(msg) - 1);
-            _exit(127);
+            failStart(report[1], 127, "failed to enter cwd\n");
         }
-        if(env.items != NULL){
-            environ = env.items;
+        if(env != NULL){
+            environ = env;
         }
 
-        execvp(argv[0], argv);
-        const char msg[] = "process.run: failed to execute process\n";
-        writeChildErr(STDERR_FILENO, msg, sizeof(msg) - 1);
-        _exit(127);
+        execvp(stage->argv[0], stage->argv);
+        failStart(report[1], 127, "failed to execute process\n");
     }
 
-    envListFree(&env);
-    closeFd(outPipe[1]);
-    closeFd(errPipe[1]);
-    closeFd(nullFd);
-    if(hasInput){
-        close(inPipe[0]);
-        if(opts->stdinLen == 0){
-            close(inPipe[1]);
-            inPipe[1] = -1;
+    group->pids[index] = pid;
+    group->live++;
+    if(opts->pipeline || opts->timeoutMs > 0){
+        if(group->pgid == 0){
+            group->pgid = pid;
         }
+        // The child also calls setpgid before exec, so either side can win the race.
+        setpgid(pid, group->pgid);
+    }
+
+    closeFd(*input);
+    *input = -1;
+    if(last){
+        group->fds[1].fd = out[0];
+    }else{
+        *input = out[0];
+    }
+    out[0] = -1;
+    group->fds[2 + (size_t)index].fd = err[0];
+    err[0] = -1;
+    if(opts->pipeline){
+        close(report[1]);
+        report[1] = -1;
+        ok = confirmStart(group, stage, report[0]);
+    }else{
+        stage->started = true;
+        ok = true;
+    }
+
+cleanup:
+    error = errno;
+    closeFd(out[0]);
+    closeFd(out[1]);
+    closeFd(err[0]);
+    closeFd(err[1]);
+    closeFd(report[0]);
+    closeFd(report[1]);
+    errno = error;
+    return ok;
+}
+
+bool runProc(VM* vm, const ProcOpts* opts, ProcRun* run){
+    EnvList env = {0};
+    if(!buildEnv(vm, procName(opts), opts->env, &env)){
+        return false;
+    }
+
+    size_t count = (size_t)run->count + 2;
+    ProcGroup group = {.run = run};
+    group.fds = calloc(count, sizeof(struct pollfd));
+    group.pids = calloc((size_t)run->count, sizeof(pid_t));
+    if(group.fds == NULL || group.pids == NULL){
+        free(group.fds);
+        free(group.pids);
+        envListFree(&env);
+        runtimeError(vm, "%s could not allocate process state.\n", procName(opts));
+        return false;
+    }
+    for(size_t i = 0; i < count; i++){
+        group.fds[i] = (struct pollfd){-1, i == 0 ? POLLOUT : POLLIN, 0};
+    }
+
+    sigset_t previous;
+    int input = -1;
+    int nullFd = -1;
+    int error;
+    const char* failure = NULL;
+    bool cancelled = false;
+
+    // The CLI starts a separate process group. Defer termination until it is reaped.
+    // Embedded VMs leave the host's signal policy alone.
+    if(opts->pipeline && vm->allowProcessExit){
+        sigset_t mask;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGINT);
+        sigaddset(&mask, SIGTERM);
+        int status = pthread_sigmask(SIG_BLOCK, &mask, &previous);
+        if(status != 0){
+            errno = status;
+            failure = "block termination signals";
+            goto cleanup;
+        }
+        group.previousMask = &previous;
     }
 
     if(opts->timeoutMs > 0){
-        setpgid(pid, pid);
+        if(!monotonicMs(&group.deadline)){
+            failure = "read the monotonic clock";
+            goto cleanup;
+        }
+        group.deadline += opts->timeoutMs;
     }
 
-    return collectProc(vm, pid, inPipe[1], outPipe[0], errPipe[0], opts, res);
+    if((opts->stdoutMode == PROC_OUTPUT_DISCARD || opts->stderrMode == PROC_OUTPUT_DISCARD) &&
+       (nullFd = openNullOutput()) < 0){
+        failure = "open /dev/null";
+        goto cleanup;
+    }
+
+    if(opts->stdinData != NULL){
+        int pipe[2];
+        if(!makeProcPipe(pipe)){
+            failure = "create stdin pipe";
+            goto cleanup;
+        }
+        input = pipe[0];
+        if(opts->stdinLen == 0){
+            close(pipe[1]);
+        }else{
+            group.fds[0].fd = pipe[1];
+            if(!setNonBlocking(pipe[1])){
+                failure = "configure stdin pipe";
+                goto cleanup;
+            }
+        }
+    }
+
+    for(int i = 0; i < run->count; i++){
+        if(!startStage(&group, opts, env.items, i, &input, nullFd)){
+            failure = "start process";
+            goto cleanup;
+        }
+        if(!run->stages[i].started || run->timedOut){
+            cancelled = true;
+            break;
+        }
+    }
+    closeFd(input);
+    input = -1;
+    if(!collectProc(&group, opts, cancelled)){
+        failure = "communicate with process";
+    }
 
 cleanup:
-    envListFree(&env);
-    closeFd(outPipe[0]);
-    closeFd(outPipe[1]);
-    closeFd(errPipe[0]);
-    closeFd(errPipe[1]);
-    closeFd(inPipe[0]);
-    closeFd(inPipe[1]);
+    error = errno;
+    if(failure != NULL){
+        stopGroup(&group);
+    }
+    closeFd(input);
     closeFd(nullFd);
-    runtimeError(vm, "process.run could not %s: %s.\n", failure, strerror(error));
-    return false;
+    for(size_t i = 0; i < count; i++){
+        closeFd(group.fds[i].fd);
+    }
+    free(group.fds);
+    free(group.pids);
+    envListFree(&env);
+    if(group.previousMask != NULL){
+        pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    }
+    if(failure != NULL){
+        runtimeError(vm, "%s could not %s: %s.\n", procName(opts), failure, strerror(error));
+        return false;
+    }
+    return true;
 }
 
 #endif

@@ -56,3 +56,12 @@ var missingDiscarded = process.run({
     stderr = "discard"
 });
 assert.eq(missingDiscarded["stderr"], null, "discard drops start errors");
+
+var pipeline = process.pipeline({
+    stages = [[child, "write", "piped"], [child, "echo"]],
+    stdout = "inherit",
+    stderr = "inherit"
+});
+assert.ok(pipeline["ok"], "pipeline inherits output");
+assert.eq(pipeline["stdout"], null, "inherited pipeline output is not captured");
+assert.eq(pipeline["stages"][0]["stderr"], null, "inherited stage errors are not captured");

@@ -2,6 +2,16 @@
 
 This file records user-visible changes to Cieto.
 
+## Unreleased
+
+### Added
+
+- `process.pipeline()` connects argument lists with OS pipes, returns the final
+  stdout and each stage's status and stderr, and applies one timeout to all stages.
+- `json.decode()` and `json.encode()` read and write JSON values.
+- `fs.copy()`, `fs.move()` and `fs.stat()` support file management scripts.
+- `build.cies` runs repository tasks and `bench.cies` compares saved benchmark runs.
+
 ## 0.4.0 - 2026-11-27
 
 ### Breaking changes
