@@ -4,6 +4,14 @@ This file records user-visible changes to Cieto.
 
 ## Unreleased
 
+### Changed
+
+- C sources now live under `src/`. The public header remains at `include/cieto.h`.
+- Moved `bench.cies` to `benchmarks/bench.cies`. Run the suite from the repository
+  root with `cieto benchmarks/bench.cies run`.
+- The manual and logo files now live under `docs/` in the repository and in
+  installed documentation. The full GPL text is in `LICENSE`.
+
 ## 0.5.0 - 2026-12-27
 
 ### Added
@@ -26,7 +34,7 @@ This file records user-visible changes to Cieto.
 
 - Compared with 0.4.0, the GC churn benchmark took 24.1% less time on Linux
   and 26.2% less on Windows. Object dispatch took 16.5% and 16.4% less time,
-  respectively. See the [benchmark results](benchmarks/RESULTS.md).
+  respectively. See the [benchmark results](../benchmarks/RESULTS.md).
 
 ### Fixed
 

@@ -1,12 +1,12 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/cieto-horizontal-dark.svg">
-    <img src="assets/cieto-horizontal.svg" width="310" alt="Cieto">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cieto-horizontal-dark.svg">
+    <img src="docs/assets/cieto-horizontal.svg" width="310" alt="Cieto">
   </picture>
 </h1>
 
 <p align="center">
-  <a href="manual.md">Manual</a> ·
+  <a href="docs/manual.md">Manual</a> ·
   <a href="examples/">Examples</a> ·
   <a href="#building">Build</a> ·
   <a href="#embedding-cieto-in-c">C API</a> ·
@@ -319,8 +319,8 @@ chmod +x hello.cies
 ./hello.cies
 ```
 
-See the [manual](manual.md) for language syntax, built-in functions, and examples.
+See the [manual](docs/manual.md) for language syntax, built-in functions, and examples.
 
 ## License
 
-This project is distributed under the [GNU GPL v3](gpl-3.0.txt).
+This project is distributed under the [GNU GPL v3](LICENSE).

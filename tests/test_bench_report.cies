@@ -7,7 +7,7 @@ import "process";
 import "time";
 
 var cieto = os.getenv("CIETO_EXEC");
-var script = path.dirname(path.abs(os.argv[0])) / ".." / "bench.cies";
+var script = path.dirname(path.abs(os.argv[0])) / ".." / "benchmarks" / "bench.cies";
 var prefix = path.dirname(cieto) / ("bench report " + time.steady());
 var baseline = prefix + " baseline.json";
 var current = prefix + " current.json";

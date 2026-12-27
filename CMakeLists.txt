@@ -15,23 +15,23 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
 
-file(GLOB_RECURSE CORE_SRC CONFIGURE_DEPENDS "core/*.c")
-file(GLOB_RECURSE VM_SRC CONFIGURE_DEPENDS "vm/*.c")
-file(GLOB_RECURSE COMPILER_SRC CONFIGURE_DEPENDS "compiler/*.c")
-file(GLOB_RECURSE STD_SRC CONFIGURE_DEPENDS "std/*.c")
-file(GLOB_RECURSE CMD_SRC CONFIGURE_DEPENDS "cmd/*.c")
+file(GLOB_RECURSE CORE_SRC CONFIGURE_DEPENDS "src/core/*.c")
+file(GLOB_RECURSE VM_SRC CONFIGURE_DEPENDS "src/vm/*.c")
+file(GLOB_RECURSE COMPILER_SRC CONFIGURE_DEPENDS "src/compiler/*.c")
+file(GLOB_RECURSE STD_SRC CONFIGURE_DEPENDS "src/std/*.c")
+file(GLOB_RECURSE CMD_SRC CONFIGURE_DEPENDS "src/cmd/*.c")
 
 set(CIETO_INTERNAL_INCLUDE_DIRS
-    cmd
-    core
-    vm
-    compiler
-    std
+    src/cmd
+    src/core
+    src/vm
+    src/compiler
+    src/std
     vendor/xxhash
 )
 
 set(CIETO_API_SRC
-    api/cieto.c
+    src/api/cieto.c
 )
 
 set(CIETO_RUNTIME_SRC
@@ -388,16 +388,20 @@ install(FILES include/cieto.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
 
-install(FILES README.md manual.md LICENSE gpl-3.0.txt
+install(FILES README.md LICENSE
     DESTINATION ${CMAKE_INSTALL_DOCDIR}
 )
 
+install(FILES docs/manual.md
+    DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs
+)
+
 install(FILES
-    assets/cieto.svg
-    assets/cieto-dark.svg
-    assets/cieto-horizontal.svg
-    assets/cieto-horizontal-dark.svg
-    DESTINATION ${CMAKE_INSTALL_DOCDIR}/assets
+    docs/assets/cieto.svg
+    docs/assets/cieto-dark.svg
+    docs/assets/cieto-horizontal.svg
+    docs/assets/cieto-horizontal-dark.svg
+    DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs/assets
 )
 
 install(DIRECTORY examples/
@@ -406,6 +410,8 @@ install(DIRECTORY examples/
         PATTERN "*.cies"
         PATTERN "*.c"
         PATTERN "README.md"
+        PATTERN "data/sample.txt"
+        PATTERN "external-cmake/CMakeLists.txt"
 )
 
 set(CPACK_GENERATOR "ZIP")

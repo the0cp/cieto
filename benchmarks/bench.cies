@@ -4,7 +4,7 @@ import "os";
 import "path";
 import "process";
 
-var root = path.dirname(path.abs(os.argv[0]));
+var root = path.dirname(path.dirname(path.abs(os.argv[0])));
 
 func fail(message) {
     print(message);
@@ -136,6 +136,6 @@ if (task == "run" and (argc == 2 or argc == 3)) {
               column(fixed(after / 1000) + " ms", 14) + change);
     }
 } else {
-    print("Usage: cieto bench.cies run [output.json] | compare baseline.json [current.json]");
+    print("Usage: cieto benchmarks/bench.cies run [output.json] | compare baseline.json [current.json]");
     os.exit(64);
 }
