@@ -4,6 +4,8 @@ This file records user-visible changes to Cieto.
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-27
+
 ### Added
 
 - `process.pipeline()` connects argument lists with OS pipes, returns the final

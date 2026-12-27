@@ -1,6 +1,6 @@
 #ifndef CIETO_VERSION_H
 #define CIETO_VERSION_H
 
-#define CIETO_VERSION "0.4.0"
+#define CIETO_VERSION "0.5.0"
 
 #endif // CIETO_VERSION_H
