@@ -406,6 +406,7 @@ static int testMoveElimination(void){
     const char* source =
         "func add3(a, b, c) { return a + b + c; }"
         "func addConst(value) { return value + 3; }"
+        "func post(value) { return value++; }"
         "func preserveAssignment(value) { return value + (value = 2); }"
         "func preserveCall(value) {"
         "  func change() { value = 5; return 2; }"
@@ -420,6 +421,7 @@ static int testMoveElimination(void){
         "  return value < change();"
         "}"
         "if (addConst(4) != 7) 0();"
+        "if (post(4) != 4) 0();"
         "if (preserveAssignment(1) != 3) 0();"
         "if (preserveCall(1) != 3) 0();"
         "if (!compareConst(2)) 0();"
@@ -433,11 +435,13 @@ static int testMoveElimination(void){
     ObjectFunc* script = compile(&vm, source, "move_elimination.cies");
     ObjectFunc* add3 = script != NULL ? findFunction(script, "add3") : NULL;
     ObjectFunc* addConst = script != NULL ? findFunction(script, "addConst") : NULL;
+    ObjectFunc* post = script != NULL ? findFunction(script, "post") : NULL;
     ObjectFunc* compareConst = script != NULL ? findFunction(script, "compareConst") : NULL;
     ObjectFunc* compareLocals = script != NULL ? findFunction(script, "compareLocals") : NULL;
     ObjectFunc* ordered = script != NULL ? findFunction(script, "ordered") : NULL;
     if(add3 == NULL || addConst == NULL || compareConst == NULL ||
        compareLocals == NULL || ordered == NULL ||
+       post == NULL || chunkCountOp(&post->chunk, OP_MOVE) != 1 ||
        chunkCountOp(&add3->chunk, OP_MOVE) != 0 ||
        chunkCountOp(&addConst->chunk, OP_MOVE) != 0 ||
        chunkCountOp(&compareConst->chunk, OP_MOVE) != 0 ||
@@ -469,6 +473,53 @@ static int testMoveElimination(void){
     }
 
     freeVM(&vm);
+    return 0;
+}
+
+static int testGlobalStorage(void){
+    VM vm;
+    initVM(&vm, 0, NULL);
+    size_t initial = vm.globals.count;
+    const char* source =
+        "var a = 1; var b = 2; var c = 3; var d = 4;"
+        "var e = 5; var f = 6; var g = 7; var h = 8;"
+        "if (a + b + c + d + e + f + g + h != 36) 0();";
+    bool ok = interpret(&vm, source, "globals.cies") == VM_OK &&
+              vm.globals.count == initial + 8 &&
+              vm.globals.capacity < 2 * vm.globals.count;
+    freeVM(&vm);
+    if(!ok){
+        fprintf(stderr, "Global values did not preserve their slots with bounded capacity.\n");
+        return 1;
+    }
+    return 0;
+}
+
+static int testChunkStorage(void){
+    VM vm;
+    initVM(&vm, 0, NULL);
+    size_t before = vm.bytesAllocated;
+    Chunk chunk;
+    initChunk(&chunk);
+    for(int i = 0; i < 100; i++){
+        writeChunk(&vm, &chunk, OP_RETURN, i + 1);
+    }
+    bool ok = chunk.propertyCacheMap == NULL && chunk.lines[0] == 1 && chunk.lines[99] == 100;
+    writeChunk(&vm, &chunk, OP_GET_PROPERTY, 101);
+    addPropertyCache(&vm, &chunk, 100);
+    for(int i = 101; i < 300; i++){
+        writeChunk(&vm, &chunk, OP_RETURN, i + 1);
+    }
+    writeChunk(&vm, &chunk, OP_SET_PROPERTY, 301);
+    addPropertyCache(&vm, &chunk, 300);
+    ok = ok && chunk.propertyCacheMap[100] == 0 && chunk.propertyCacheMap[300] == 1;
+    freeChunk(&vm, &chunk);
+    ok = ok && vm.bytesAllocated == before;
+    freeVM(&vm);
+    if(!ok){
+        fprintf(stderr, "Chunk growth lost line numbers or unbalanced allocation accounting.\n");
+        return 1;
+    }
     return 0;
 }
 
@@ -544,6 +595,27 @@ static int testMethodInvocation(void){
     return 0;
 }
 
+static int testDeferLimit(void){
+    VM vm;
+    initVM(&vm, 0, NULL);
+    const char* source =
+        "var calls = 0;"
+        "func queue(n) { for (var i = 0; i < n; i++) { defer { calls++; } } }"
+        "func outer() { defer { calls++; } queue(255); }"
+        "outer(); if (calls != 256) 0();";
+    bool ok = interpret(&vm, source, "defer_limit.cies") == VM_OK &&
+              interpret(&vm, "queue(256);", "defer_overflow.cies") == VM_RUNTIME_ERROR &&
+              strstr(vm.lastError, "Exceeded maximum defer count") != NULL &&
+              vm.deferCnt == 0 &&
+              interpret(&vm, "queue(1); if (calls != 257) 0();", "defer_recover.cies") == VM_OK;
+    freeVM(&vm);
+    if(!ok){
+        fprintf(stderr, "Deferred calls escaped their frame or survived error recovery.\n");
+        return 1;
+    }
+    return 0;
+}
+
 static int testClosedClass(void){
     const char* source =
         "class User { Name = \"\"; }"
@@ -567,8 +639,9 @@ static int testClosedClass(void){
 int main(void){
     if(testScanner() != 0 || testDiagnostic() != 0 ||
        testCompilerLimits() != 0 || testMoveElimination() != 0 ||
+       testGlobalStorage() != 0 || testChunkStorage() != 0 ||
        testStringInterpolation() != 0 || testMethodInvocation() != 0 ||
-       testClosedClass() != 0){
+       testDeferLimit() != 0 || testClosedClass() != 0){
         return 1;
     }
 

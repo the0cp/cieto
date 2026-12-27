@@ -1,4 +1,5 @@
 import "assert.cies";
+import "gc";
 
 # Loops with break and continue
 var sum = 0;
@@ -37,3 +38,22 @@ func testDefer() {
 testDefer();
 assert.eq(deferCheck[0], "first", "Normal execution order");
 assert.eq(deferCheck[1], "second", "Defer execution order");
+
+var log = [];
+func nested(depth) {
+    defer { log.push(depth); }
+    defer { log.push(depth + 100); }
+    if (depth > 0) {
+        nested(depth - 1);
+    } else {
+        gc.collect();
+    }
+    return depth;
+}
+
+assert.eq(nested(12), 12, "deferred calls preserve the return value");
+assert.eq(log.size(), 26, "all deferred closures survive stack growth and GC");
+for (var i = 0; i <= 12; i++) {
+    assert.eq(log[i * 2], i + 100, "inner frames finish first");
+    assert.eq(log[i * 2 + 1], i, "each frame runs its defers in reverse order");
+}

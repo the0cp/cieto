@@ -41,8 +41,7 @@ typedef struct CallFrame{
     Instruction* ip;
     Value* base;
     GlobalEnv* globals;   // point to defining module's global env for global access
-    ObjectClosure* defers[MAX_DEFERS];
-    int deferCnt;
+    int deferBase;
 }CallFrame;
 
 typedef struct InvokeTarget{
@@ -85,6 +84,10 @@ typedef struct VM{
     ObjectUpvalue* openUpvalues;    // descending locations
     CallFrame frames[FRAMES_MAX];
     int frameCount;
+    // Frames own consecutive slices of this LIFO stack.
+    ObjectClosure** defers;
+    int deferCnt;
+    int deferCapacity;
     InvokeTarget* pendingInvokes;
     int pendingInvokeCnt;
     int pendingInvokeCapacity;

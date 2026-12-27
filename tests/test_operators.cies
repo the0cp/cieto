@@ -28,6 +28,33 @@ assert.eq(b, 1, "Postfix returns original value");
 assert.eq(c, 3, "Prefix returns incremented value");
 assert.eq(a, 3, "Final variable value");
 
+func updates(x) {
+    var before = x++;
+    var after = --x;
+    func next() { return x++; }
+    var captured = next();
+    return [before, after, captured, x];
+}
+assert.eq(updates(7), [7, 7, 7, 8], "local and captured updates preserve their expression results");
+
+var items = [10];
+var visits = 0;
+func key() { visits++; return 0; }
+var oldItem = items[key()]++;
+assert.eq(visits, 1, "evaluate an updated index once");
+assert.eq(oldItem, 10, "indexed postfix result");
+assert.eq(items[0], 11, "indexed postfix writes back");
+assert.eq(--items[0], 10, "indexed prefix result");
+
+class Box { Value = 9; }
+var box = Box();
+func receiver() { visits++; return box; }
+var oldField = receiver().Value--;
+assert.eq(visits, 2, "evaluate an updated receiver once");
+assert.eq(oldField, 9, "property postfix result");
+assert.eq(box.Value, 8, "property postfix writes back");
+assert.eq(++box.Value, 9, "property prefix result");
+
 # Logic Short-circuit
 var safe = true or (1/0);
 assert.ok(safe, "Short-circuit OR prevents division by zero");

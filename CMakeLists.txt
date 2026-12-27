@@ -34,13 +34,8 @@ set(CIETO_API_SRC
     api/cieto.c
 )
 
-set(CIETO_VENDOR_SRC
-    vendor/xxhash/xxhash.c
-)
-
 set(CIETO_RUNTIME_SRC
     ${CIETO_API_SRC}
-    ${CIETO_VENDOR_SRC}
     ${CORE_SRC}
     ${VM_SRC}
     ${COMPILER_SRC}
@@ -56,6 +51,9 @@ add_compile_options(
 add_library(libcieto STATIC
     ${CIETO_RUNTIME_SRC}
 )
+
+# Include only the xxHash routines used by strings and tables in the static library.
+target_compile_definitions(libcieto PRIVATE XXH_INLINE_ALL)
 
 target_include_directories(libcieto
     PUBLIC

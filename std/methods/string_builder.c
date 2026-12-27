@@ -60,6 +60,12 @@ Value stringBuilderAppend(VM* vm, int argCount, Value* args){
 
     stringBuilderReserve(vm, builder, length);
     char* dest = builder->chars + builder->length;
+    if(argCount == 1){
+        ObjectString* part = AS_STRING(args[0]);
+        memcpy(dest, part->chars, part->length + 1);
+        builder->length = length;
+        return args[-1];
+    }
     for(int i = 0; i < argCount; i++){
         ObjectString* part = AS_STRING(args[i]);
         if(part->length == 0){

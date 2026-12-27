@@ -444,7 +444,6 @@ static bool eliminateLastLocalMove(Compiler* compiler, ExprDesc* expr){
     }
 
     chunk->count--;
-    chunk->lineCount--;
     freeRegs(compiler, 1);
     initExpr(expr, EXPR_LOCAL, srcReg);
     return true;
@@ -1710,122 +1709,76 @@ static void parsePrecedence(Compiler* compiler, ExprDesc* expr, Precedence prece
     }
 }
 
-static void handlePostfix(Compiler* compiler, ExprDesc* expr, bool canAssign){
-    if(!canAssign){
-        runtimeError(compiler->vm, "Invalid assignment target.");
+static void emitUpdate(Compiler* compiler, ExprDesc* expr, TokenType type, bool postfix){
+    ExprDesc target = *expr;
+    bool property = target.type == EXPR_PROP;
+    bool indexed = target.type == EXPR_INDEX;
+    int key = target.data.loc.aux;
+    if(property || indexed){
+        // Keep the receiver and key intact until the write, evaluating both once.
+        if(property){
+            key = emitPropertyKey(compiler, key);
+        }
+        int value = getFreeReg(compiler);
+        reserveReg(compiler, 1);
+        int read = emitABC(compiler, property ? OP_GET_PROPERTY : OP_GET_INDEX,
+                           value, target.data.loc.index, key);
+        if(property){
+            addPropertyCache(compiler->vm, &compiler->func->chunk, read);
+        }
+        initExpr(expr, EXPR_REG, value);
+    }else{
+        expr2NextReg(compiler, expr);
+    }
+
+    int value = expr->data.loc.index;
+    int one = getFreeReg(compiler);
+    reserveReg(compiler, 1);
+    emitABx(compiler, OP_LOADK, one, makeConstant(compiler, NUM_VAL(1)));
+
+    OpCode op = type == TOKEN_PLUS_PLUS ? OP_ADD : OP_SUB;
+    if(postfix && target.type == EXPR_LOCAL && compiler->opts.eliminateMoves){
+        // The saved value is the result. Write the new value straight to the local.
+        emitABC(compiler, op, target.data.loc.index, value, one);
+        freeRegs(compiler, 1);
         return;
     }
 
-    TokenType type = compiler->parser.pre.type;
-    ExprDesc lval = *expr;
-
-    expr2NextReg(compiler, expr);
-
-    int mathReg = getFreeReg(compiler);
-    reserveReg(compiler, 1);
-
-    emitABC(
-        compiler,
-        OP_MOVE,
-        mathReg,
-        expr->data.loc.index,
-        0
-    );
-
-    int oneReg = getFreeReg(compiler);
-    reserveReg(compiler, 1);
-    emitABx(
-        compiler,
-        OP_LOADK,
-        oneReg,
-        makeConstant(compiler, NUM_VAL(1))
-    );
-
-    if(type == TOKEN_PLUS_PLUS){
-        emitABC(
-            compiler,
-            OP_ADD,
-            mathReg,
-            mathReg,
-            oneReg
-        );
-    }else if(type == TOKEN_MINUS_MINUS){
-        emitABC(
-            compiler,
-            OP_SUB,
-            mathReg,
-            mathReg,
-            oneReg
-        );
+    int updated = postfix ? one : value;
+    emitABC(compiler, op, updated, value, one);
+    if(property || indexed){
+        int receiver = target.data.loc.index;
+        int write = emitABC(compiler, property ? OP_SET_PROPERTY : OP_SET_INDEX,
+                            receiver, key, updated);
+        if(property){
+            addPropertyCache(compiler->vm, &compiler->func->chunk, write);
+        }
+        emitABC(compiler, OP_MOVE, receiver, value, 0);
+        initExpr(expr, EXPR_REG, receiver);
+    }else{
+        ExprDesc store;
+        initExpr(&store, EXPR_REG, updated);
+        storeVar(compiler, &target, &store);
     }
-
-    freeRegs(compiler, 1); // free oneReg
-
-    ExprDesc storeExpr;
-    initExpr(&storeExpr, EXPR_REG, mathReg);
-    storeVar(compiler, &lval, &storeExpr);
+    setFreeReg(compiler, expr->data.loc.index + 1);
 }
 
-static void handlePrefix(Compiler* compiler, ExprDesc* expr, bool canAssign){
-    TokenType type = compiler->parser.pre.type;
-
-    parsePrecedence(compiler, expr, PREC_UNARY);
-
+static void handlePostfix(Compiler* compiler, ExprDesc* expr, bool canAssign){
     if(!canAssign){
         errorAt(compiler, &compiler->parser.pre, "Invalid assignment target.");
         return;
     }
+    emitUpdate(compiler, expr, compiler->parser.pre.type, true);
+}
 
-    ExprDesc lval = *expr;
-
-    // for unary plus and minus, emit code to compute the value first before storing it back
-    // e.g. -x => temp = x; temp = 0 - temp; x = temp;
-    // to support expressions like -x++ or -(x + 1)
-
-    expr2NextReg(compiler, expr);
-
-    int oneReg = getFreeReg(compiler);
-    reserveReg(compiler, 1);
-    emitABx(
-        compiler,
-        OP_LOADK,
-        oneReg,
-        makeConstant(compiler, NUM_VAL(1))
-    );
-
-    if(type == TOKEN_PLUS_PLUS){
-        emitABC(
-            compiler,
-            OP_ADD,
-            expr->data.loc.index,
-            expr->data.loc.index,
-            oneReg
-        );
-    }else if(type == TOKEN_MINUS_MINUS){
-        emitABC(
-            compiler,
-            OP_SUB,
-            expr->data.loc.index,
-            expr->data.loc.index,
-            oneReg
-        );
+static void handlePrefix(Compiler* compiler, ExprDesc* expr, bool canAssign){
+    TokenType type = compiler->parser.pre.type;
+    parsePrecedence(compiler, expr, PREC_UNARY);
+    if(!canAssign){
+        errorAt(compiler, &compiler->parser.pre, "Invalid assignment target.");
+        return;
     }
-
-    freeRegs(compiler, 1);
-
-    int storeReg = getFreeReg(compiler);
-    reserveReg(compiler, 1);
-    emitABC(
-        compiler,
-        OP_MOVE,
-        storeReg,
-        expr->data.loc.index,
-        0
-    );
-
-    ExprDesc storeExpr;
-    initExpr(&storeExpr, EXPR_REG, storeReg);
-    storeVar(compiler, &lval, &storeExpr);
+    emitUpdate(compiler, expr, type, false);
 }
 
 static int identifierConst(Compiler* compiler){

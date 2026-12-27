@@ -8,6 +8,9 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -288,6 +291,7 @@ typedef struct{
     int live;
     // stdin writer, final stdout reader, then one stderr reader per stage.
     struct pollfd* fds;
+    int exitFd;
     uint64_t deadline;
     const sigset_t* previousMask;
 }ProcGroup;
@@ -437,6 +441,9 @@ static bool collectProc(ProcGroup* group, const ProcOpts* opts, bool cancelled){
     }
 
     size_t inputOffset = 0;
+#ifdef SYS_pidfd_open
+    int watched = -1;
+#endif
     while(openPipes > 0 || group->live > 0){
         if(group->live > 0){
             int flags = group->pgid == 0 && openPipes == 0 ? 0 : WNOHANG;
@@ -471,6 +478,25 @@ static bool collectProc(ProcGroup* group, const ProcOpts* opts, bool cancelled){
             waitMs = 0;
         }
 
+#ifdef SYS_pidfd_open
+        // EOF can precede waitpid readiness. Watch one live child across cancellation
+        // checks without changing the host's SIGCHLD policy. A failed open leaves
+        // fd = -1, so poll falls back to the regular timeout on older kernels.
+        if(openPipes == 0 && group->live > 0){
+            if(watched < 0 || group->pids[watched] == 0){
+                closeFd(group->exitFd);
+                do{
+                    watched++;
+                }while(group->pids[watched] == 0);
+                group->exitFd = syscall(SYS_pidfd_open, group->pids[watched], 0);
+            }
+            struct pollfd child = {group->exitFd, POLLIN, 0};
+            if(poll(&child, 1, waitMs) < 0 && errno != EINTR){
+                return false;
+            }
+            continue;
+        }
+#endif
         int ready = poll(fds, count, waitMs);
         if(ready < 0 && errno == EINTR){
             continue;
@@ -630,7 +656,7 @@ bool runProc(VM* vm, const ProcOpts* opts, ProcRun* run){
     }
 
     size_t count = (size_t)run->count + 2;
-    ProcGroup group = {.run = run};
+    ProcGroup group = {.run = run, .exitFd = -1};
     group.fds = calloc(count, sizeof(struct pollfd));
     group.pids = calloc((size_t)run->count, sizeof(pid_t));
     if(group.fds == NULL || group.pids == NULL){
@@ -722,6 +748,7 @@ cleanup:
     }
     closeFd(input);
     closeFd(nullFd);
+    closeFd(group.exitFd);
     for(size_t i = 0; i < count; i++){
         closeFd(group.fds[i].fd);
     }

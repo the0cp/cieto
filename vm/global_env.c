@@ -70,28 +70,6 @@ static void adjustNameMap(VM* vm, GlobalNameMap* map, size_t newCapacity){
     map->count = oldCount;
 }
 
-static bool ensureValueCapacity(VM* vm, GlobalEnv* env, size_t minCapacity){
-    if(env->count >= minCapacity){
-        return true;
-    }
-
-    size_t oldCapacity = env->capacity;
-    size_t newCapacity = GROW_CAPACITY(oldCapacity);
-
-    while(newCapacity < minCapacity){
-        newCapacity = GROW_CAPACITY(newCapacity);
-    }
-
-    env->values = GROW_ARRAY(vm, Value, env->values, oldCapacity, newCapacity);
-
-    for(size_t i = oldCapacity; i < newCapacity; i++){
-        env->values[i] = EMPTY_VAL;
-    }
-
-    env->capacity = newCapacity;
-    return true;
-}
-
 void freeGlobalEnv(VM* vm, GlobalEnv* env){
     FREE_ARRAY(vm, GlobalNameEntry, env->names.entries, env->names.capacity);
     FREE_ARRAY(vm, Value, env->values, env->capacity);
@@ -136,9 +114,10 @@ bool globalEnsureSlot(VM* vm, GlobalEnv* env, ObjectString* name, uint32_t* slot
         adjustNameMap(vm, &env->names, newCapacity);
     }
 
-    if(!ensureValueCapacity(vm, env, env->count + 1)){
-        pop(vm);
-        return false;
+    if(env->count == env->capacity){
+        size_t capacity = GROW_CAPACITY(env->capacity);
+        env->values = GROW_ARRAY(vm, Value, env->values, env->capacity, capacity);
+        env->capacity = capacity;
     }
 
     uint32_t newSlot = (uint32_t)env->count;

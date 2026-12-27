@@ -21,8 +21,6 @@ typedef struct Chunk {
     int propertyCacheCapacity;
     int* propertyCacheMap;
     int* lines;
-    int lineCount;
-    int lineCapacity;
 } Chunk;
 
 void initChunk(Chunk* chunk);

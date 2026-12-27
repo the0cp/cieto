@@ -92,6 +92,8 @@ typedef struct ObjectString{
 }ObjectString;
 
 ObjectString* copyString(VM* vm, const char* chars, int len);
+// Takes a malloc-owned buffer with space for the header, payload and terminator.
+ObjectString* adoptString(VM* vm, ObjectString* buffer, int len);
 ObjectString* takeString(VM* vm, char* chars, int length);
 
 ObjectString* copyStringRaw(VM* vm, const char* chars, int len);
@@ -214,8 +216,8 @@ typedef struct ObjectClass{
 typedef struct ObjectInstance{
     Object obj;
     ObjectClass* klass;
-    Value* fields;
     size_t fieldCount;
+    Value fields[];
 }ObjectInstance;
 
 ObjectClass* newClass(VM* vm, ObjectString* name);

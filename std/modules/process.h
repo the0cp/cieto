@@ -8,9 +8,11 @@
 typedef struct VM VM;
 typedef struct ObjectMap ObjectMap;
 typedef struct ObjectModule ObjectModule;
+typedef struct ObjectString ObjectString;
 
 typedef struct{
-    char* data;
+    // Readers fill only chars. The VM adopts the buffer after all readers finish.
+    ObjectString* storage;
     size_t len;
     size_t capacity;
 }ProcBuffer;

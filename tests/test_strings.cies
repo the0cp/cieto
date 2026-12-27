@@ -77,6 +77,8 @@ func testStringBuilder() {
     builder.append("!");
     assert.eq(snapshot, "hello world", "String builder keeps completed strings immutable");
     assert.eq(builder.string(), "hello world!", "String builder remains reusable");
+    builder.append("\0end");
+    assert.eq(builder.string(), "hello world!\0end", "append preserves embedded zero bytes");
 
     var oldThreshold = gc.threshold();
     var growing = StringBuilder();

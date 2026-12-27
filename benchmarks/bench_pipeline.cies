@@ -1,0 +1,25 @@
+import "harness.cies";
+import "os";
+import "process";
+
+var arg = harness.smoke() ? 2 : 1;
+if (os.argv.size() != arg + 1) {
+    print("Expected the path to cieto_process_stdio_child");
+    os.exit(1);
+}
+var child = os.argv[arg];
+var commands = [[child, "write", "probe"], [child, "echo"]];
+
+func work(size) {
+    for (var i = 0; i < size; i++) {
+        var r = process.pipeline(commands, {timeout = 5});
+        if (!r["ok"] or r["stdout"] != "probe stdout\n" or
+            r["stages"][0]["stderr"] != "probe stderr\n" or r["stages"][1]["stderr"] != "") {
+            return i;
+        }
+    }
+    return size;
+}
+
+var size = harness.smoke() ? 1 : 16;
+harness.run("pipeline", work, size, size);

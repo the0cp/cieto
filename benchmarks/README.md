@@ -54,3 +54,25 @@ cieto benchmarks/smoke.cies --smoke
 Smoke mode uses reduced workload sizes, skips warmup, and runs each case once.
 CTest runs this mode as a correctness check. It does not compare timings or use
 performance thresholds. Both optimized and `--no-opt` execution are checked.
+
+## Short process pipelines
+
+This standalone benchmark uses the child executable from a build with tests
+enabled. Run the following from the repository root on Linux.
+
+```sh
+build/release/cieto benchmarks/bench_pipeline.cies build/release/cieto_process_stdio_child
+```
+
+On Windows use the corresponding executables from the Windows build.
+
+```powershell
+build/release-windows/cieto.exe benchmarks/bench_pipeline.cies build/release-windows/cieto_process_stdio_child.exe
+```
+
+Each measured iteration runs 16 two-stage pipelines in one VM. Both stage
+statuses, the final output and each stderr stream must match. Divide
+`elapsed_us` by `size` for the average time per pipeline within the iteration.
+Insert `--smoke` before the child path for a single verified pipeline. Keep these
+results separate from the interpreter suite because they include OS process
+creation, pipe I/O and child exit handling.

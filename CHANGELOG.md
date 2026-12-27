@@ -12,6 +12,21 @@ This file records user-visible changes to Cieto.
 - `fs.copy()`, `fs.move()` and `fs.stat()` support file management scripts.
 - `build.cies` runs repository tasks and `bench.cies` compares saved benchmark runs.
 
+### Changed
+
+- Call frames share a growable stack for `defer`. Each frame retains its own
+  limit and reverse execution order.
+- Fixed-layout instances now store their fields alongside the object header.
+- Captured process output can reuse its read buffer as a VM string. Linux
+  pipelines can wake on child exit after the streams close when pidfds are available.
+
+### Fixed
+
+- Global and module value arrays now grow only when full. Bytecode line data
+  uses one entry per instruction and releases its full allocation from GC accounting.
+- Increment and decrement preserve the receiver and key when updating fields
+  and indexed values. Local postfix updates need fewer register moves.
+
 ## 0.4.0 - 2026-11-27
 
 ### Breaking changes

@@ -29,8 +29,9 @@ static uint64_t hashString(const char* key, int len, uint64_t seed){
     return XXH3_64bits_withSeed(key, (size_t)len, seed);
 }
 
-static ObjectString* allocString(VM* vm, int len, uint64_t hash){
-    ObjectString* str = (ObjectString*)reallocate(vm, NULL, 0, sizeof(ObjectString) + len + 1);
+static ObjectString* allocString(VM* vm, ObjectString* buffer, int len, uint64_t hash){
+    // An incoming buffer is outside GC accounting until this resize.
+    ObjectString* str = (ObjectString*)reallocate(vm, buffer, 0, sizeof(ObjectString) + len + 1);
     
     str->obj.type = OBJECT_STRING;
     str->obj.isMarked = false;
@@ -42,16 +43,20 @@ static ObjectString* allocString(VM* vm, int len, uint64_t hash){
     return str;
 }
 
-ObjectString* copyString(VM* vm, const char* chars, int len){
+static ObjectString* internString(VM* vm, const char* chars, int len, ObjectString* buffer){
     uint64_t hash = hashString(chars, len, vm->hash_seed);
 
     ObjectString* interned = tableGetInternedString(vm, &vm->strings, chars, len, hash);
     if(interned != NULL){
+        free(buffer);
         return interned;
     }
 
-    ObjectString* str = allocString(vm, len, hash);
-    memcpy(str->chars, chars, len);
+    bool copy = buffer == NULL;
+    ObjectString* str = allocString(vm, buffer, len, hash);
+    if(copy){
+        memcpy(str->chars, chars, len);
+    }
     str->chars[len] = '\0';
 
     push(vm, OBJECT_VAL(str));
@@ -61,31 +66,24 @@ ObjectString* copyString(VM* vm, const char* chars, int len){
     return str;
 }
 
+ObjectString* copyString(VM* vm, const char* chars, int len){
+    return internString(vm, chars, len, NULL);
+}
+
+ObjectString* adoptString(VM* vm, ObjectString* buffer, int len){
+    return internString(vm, buffer->chars, len, buffer);
+}
+
 ObjectString* takeString(VM* vm, char* chars, int length){
-    uint64_t hash = hashString(chars, length, vm->hash_seed);
-    ObjectString* interned = tableGetInternedString(vm, &vm->strings, chars, length, hash);
-    if(interned != NULL){
-        reallocate(vm, chars, length + 1, 0); 
-        return interned;
-    }
-
-    ObjectString* string = allocString(vm, length, hash);
-    memcpy(string->chars, chars, length);
-    string->chars[length] = '\0';
-
-    push(vm, OBJECT_VAL(string));
-    tableSet(vm, &vm->strings, OBJECT_VAL(string), NULL_VAL);
-    pop(vm);
-
+    ObjectString* string = copyString(vm, chars, length);
     reallocate(vm, chars, length + 1, 0);
-
     return string;
 }
 
 ObjectString* copyStringRaw(VM* vm, const char* chars, int len){
     uint64_t hash = hashString(chars, len, vm->hash_seed);
 
-    ObjectString* str = allocString(vm, len, hash);
+    ObjectString* str = allocString(vm, NULL, len, hash);
     memcpy(str->chars, chars, len);
     str->chars[len] = '\0';
 
@@ -95,7 +93,7 @@ ObjectString* copyStringRaw(VM* vm, const char* chars, int len){
 ObjectString* takeStringRaw(VM* vm, char* chars, int length){
     uint64_t hash = hashString(chars, length, vm->hash_seed);
 
-    ObjectString* string = allocString(vm, length, hash);
+    ObjectString* string = allocString(vm, NULL, length, hash);
     memcpy(string->chars, chars, length);
     string->chars[length] = '\0';
 
@@ -114,7 +112,7 @@ ObjectString* concatStringsRaw(VM* vm, const Value* parts, int count){
         length += partLength;
     }
 
-    ObjectString* result = allocString(vm, (int)length, 0);
+    ObjectString* result = allocString(vm, NULL, (int)length, 0);
     char* dest = result->chars;
 
     for(int i = 0; i < count; i++){
@@ -327,20 +325,15 @@ bool classAddMethod(VM* vm, ObjectClass* klass, ObjectString* name, Value method
 }
 
 ObjectInstance* newInstance(VM* vm, ObjectClass* klass){
-    ObjectInstance* instance = (ObjectInstance*)reallocate(vm, NULL, 0, sizeof(ObjectInstance));
+    size_t fieldBytes = sizeof(Value) * klass->fieldDefaults.count;
+    ObjectInstance* instance = reallocate(vm, NULL, 0, sizeof(ObjectInstance) + fieldBytes);
     instance->obj.type = OBJECT_INSTANCE;
     instance->obj.isMarked = false;
     instance->klass = klass;
-    instance->fields = NULL;
     instance->fieldCount = klass->fieldDefaults.count;
 
-    if(instance->fieldCount > 0){
-        instance->fields = reallocate(vm, NULL, 0, sizeof(Value) * instance->fieldCount);
-        memcpy(
-            instance->fields,
-            klass->fieldDefaults.values,
-            sizeof(Value) * instance->fieldCount
-        );
+    if(fieldBytes > 0){
+        memcpy(instance->fields, klass->fieldDefaults.values, fieldBytes);
     }
 
     instance->obj.next = vm->objects;
@@ -453,8 +446,8 @@ void freeObject(VM* vm, Object* object){
         }
         case OBJECT_INSTANCE:{
             ObjectInstance* instance = (ObjectInstance*)object;
-            FREE_ARRAY(vm, Value, instance->fields, instance->fieldCount);
-            reallocate(vm, object, sizeof(ObjectInstance), 0);
+            size_t size = sizeof(ObjectInstance) + sizeof(Value) * instance->fieldCount;
+            reallocate(vm, object, size, 0);
             break;
         }
         case OBJECT_BOUND_METHOD:{

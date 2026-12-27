@@ -539,7 +539,7 @@ static bool startStage(ProcGroup* group, const ProcOpts* opts, ProcRun* run, int
     si.hStdOutput = childOut;
     si.hStdError = childErr;
     DWORD flags = CREATE_NO_WINDOW | (group->job != NULL ? CREATE_SUSPENDED : 0);
-    if(!CreateProcessA(NULL, cmd.data, NULL, NULL, TRUE, flags, group->env, opts->cwd, &si, &pi)){
+    if(!CreateProcessA(NULL, cmd.storage->chars, NULL, NULL, TRUE, flags, group->env, opts->cwd, &si, &pi)){
         if(!reportStartError(opts, childErr, GetLastError(), stage)){
             SetLastError(ERROR_NOT_ENOUGH_MEMORY);
             goto cleanup;

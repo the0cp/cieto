@@ -102,6 +102,7 @@ void resetStack(VM* vm){
 void recover(VM* vm){
     resetStack(vm);
     vm->frameCount = 0;
+    vm->deferCnt = 0;
     vm->pendingInvokeCnt = 0;
     vm->openUpvalues = NULL;
     vm->compiler = NULL;
@@ -117,6 +118,9 @@ bool initVM(VM* vm, int argc, const char* argv[]){
     vm->objects = NULL;
     vm->openUpvalues = NULL;
     vm->frameCount = 0;
+    vm->defers = NULL;
+    vm->deferCnt = 0;
+    vm->deferCapacity = 0;
     vm->pendingInvokes = NULL;
     vm->pendingInvokeCnt = 0;
     vm->pendingInvokeCapacity = 0;
@@ -188,6 +192,7 @@ void freeVM(VM* vm){
     vm->globalCnt = 0;
     vm->curGlobal = NULL;
     vm->openUpvalues = NULL;
+    FREE_ARRAY(vm, ObjectClosure*, vm->defers, vm->deferCapacity);
     FREE_ARRAY(vm, InvokeTarget, vm->pendingInvokes, vm->pendingInvokeCapacity);
     vm->pendingInvokes = NULL;
     vm->pendingInvokeCnt = 0;
@@ -1656,7 +1661,7 @@ static InterpreterStatus run(VM* vm){
     DO_OP_DEFER:
     {
         Value closureVal = R(GET_ARG_A(instruction));
-        if(frame->deferCnt >= MAX_DEFERS){
+        if(vm->deferCnt - frame->deferBase >= MAX_DEFERS){
             runtimeError(vm, "Exceeded maximum defer count (%d).", MAX_DEFERS);
             return VM_RUNTIME_ERROR;
         }
@@ -1664,7 +1669,12 @@ static InterpreterStatus run(VM* vm){
             runtimeError(vm, "Defer operand must be a closure.");
             return VM_RUNTIME_ERROR;
         }
-        frame->defers[frame->deferCnt++] = AS_CLOSURE(closureVal);
+        if(vm->deferCnt == vm->deferCapacity){
+            int capacity = GROW_CAPACITY(vm->deferCapacity);
+            vm->defers = GROW_ARRAY(vm, ObjectClosure*, vm->defers, vm->deferCapacity, capacity);
+            vm->deferCapacity = capacity;
+        }
+        vm->defers[vm->deferCnt++] = AS_CLOSURE(closureVal);
     } DISPATCH();
 
     DO_OP_RETURN:
@@ -1672,14 +1682,14 @@ static InterpreterStatus run(VM* vm){
         int a = GET_ARG_A(instruction);
         int b = GET_ARG_B(instruction);
 
-        if(frame->deferCnt > 0){
-            ObjectClosure* deferClosure = frame->defers[--frame->deferCnt];
+        if(vm->deferCnt > frame->deferBase){
+            ObjectClosure* deferClosure = vm->defers[--vm->deferCnt];
             frame->ip--;  // step back to re-execute return after defer
 
-            vm->stackTop[0] = OBJECT_VAL(deferClosure);
-            vm->stackTop++;
-
-            call(vm, deferClosure, 0, vm->stackTop);
+            push(vm, OBJECT_VAL(deferClosure));
+            if(!call(vm, deferClosure, 0, vm->stackTop)){
+                return VM_RUNTIME_ERROR;
+            }
             frame = &vm->frames[vm->frameCount - 1];
             DISPATCH();
         }
@@ -1735,7 +1745,7 @@ static bool call(VM* vm, ObjectClosure* closure, int argCnt, Value* initializedT
     frame->ip = closure->func->chunk.code;
     frame->base = newBase;
     frame->globals = closure->globals;
-    frame->deferCnt = 0;
+    frame->deferBase = vm->deferCnt;
 
     Value* firstLocal = frame->base + argCnt + 1;
     Value* newStackTop = frame->base + closure->func->maxRegSlots;

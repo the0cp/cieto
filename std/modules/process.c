@@ -15,8 +15,8 @@
 #include "process.h"
 
 void freeProcBuffer(ProcBuffer* buf){
-    free(buf->data);
-    buf->data = NULL;
+    free(buf->storage);
+    buf->storage = NULL;
     buf->len = 0;
     buf->capacity = 0;
 }
@@ -34,12 +34,15 @@ static bool growProcBuffer(ProcBuffer* buf, size_t need){
         capacity *= 2;
     }
 
-    char* data = (char*)realloc(buf->data, capacity);
-    if(data == NULL){
+    if(capacity > SIZE_MAX - sizeof(ObjectString) - 1){
+        return false;
+    }
+    ObjectString* storage = realloc(buf->storage, sizeof(ObjectString) + capacity + 1);
+    if(storage == NULL){
         return false;
     }
 
-    buf->data = data;
+    buf->storage = storage;
     buf->capacity = capacity;
     return true;
 }
@@ -49,18 +52,18 @@ bool appendProcBuffer(ProcBuffer* buf, const char* data, size_t len){
         return true;
     }
 
-    if(buf->len == SIZE_MAX || len > SIZE_MAX - buf->len - 1){
+    if(len > SIZE_MAX - buf->len){
         return false;
     }
 
-    size_t need = buf->len + len + 1;
+    size_t need = buf->len + len;
     if(!growProcBuffer(buf, need)){
         return false;
     }
 
-    memcpy(buf->data + buf->len, data, len);
+    memcpy(buf->storage->chars + buf->len, data, len);
     buf->len += len;
-    buf->data[buf->len] = '\0';
+    buf->storage->chars[buf->len] = '\0';
     return true;
 }
 
@@ -315,16 +318,21 @@ static char** makeArgv(VM* vm, const char* name, ObjectList* list){
     return argv;
 }
 
-static Value makeOutput(VM* vm, ProcOutputMode mode, const ProcBuffer* output){
+static Value makeOutput(VM* vm, ProcOutputMode mode, ProcBuffer* output){
     if(mode != PROC_OUTPUT_CAPTURE){
         return NULL_VAL;
     }
 
-    const char* data = output->data != NULL ? output->data : "";
-    return OBJECT_VAL(copyString(vm, data, (int)output->len));
+    if(output->storage == NULL){
+        return OBJECT_VAL(copyString(vm, "", 0));
+    }
+    ObjectString* storage = output->storage;
+    int len = (int)output->len;
+    *output = (ProcBuffer){0};
+    return OBJECT_VAL(adoptString(vm, storage, len));
 }
 
-static Value makeResult(VM* vm, const ProcOpts* opts, const ProcRun* run){
+static Value makeResult(VM* vm, const ProcOpts* opts, ProcRun* run){
     bool ok = !run->timedOut;
     for(int i = 0; i < run->count; i++){
         const ProcStage* stage = &run->stages[i];
@@ -350,7 +358,7 @@ static Value makeResult(VM* vm, const ProcOpts* opts, const ProcRun* run){
     }
 
     for(int i = 0; i < run->count; i++){
-        const ProcStage* stage = &run->stages[i];
+        ProcStage* stage = &run->stages[i];
         ObjectMap* entry = result;
         if(stages != NULL){
             entry = newMap(vm);

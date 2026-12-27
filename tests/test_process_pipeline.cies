@@ -1,4 +1,5 @@
 import "assert.cies";
+import "gc";
 import "os";
 import "path";
 import "process";
@@ -28,9 +29,12 @@ var large = process.pipeline({
     stdin = binary,
     timeout = 10
 });
+gc.collect();
 assert.ok(large["ok"] and large["stdout"] == binary, "large binary input crosses three stages");
 for (var stage : large["stages"]) {
     assert.eq(stage["stderr"].len(), 128 * 1024, "drain every stderr while pumping stdin and stdout");
+    assert.eq(stage["stderr"], large["stages"][0]["stderr"], "duplicate captures survive GC");
+    assert.eq(stage["stderr"][-1], "x", "preserve the last byte at a growth boundary");
 }
 
 var empty = process.pipeline([echo], {stdin = ""});
@@ -39,6 +43,11 @@ var discarded = process.pipeline([[child, "write"], echo], {stdout = "discard", 
 assert.ok(discarded["ok"], "discard keeps the internal connection");
 assert.eq(discarded["stdout"], null, "no captured final stdout");
 assert.eq(discarded["stages"][0]["stderr"], null, "no captured stage stderr");
+
+var delayed = process.pipeline([[child, "close"], [child, "close-delay-exit"]], {timeout = 3});
+assert.ok(!delayed["ok"] and !delayed["timedOut"], "closed streams do not imply completion");
+assert.eq(delayed["stages"][0]["code"], 0, "retain the earlier stage after EOF");
+assert.eq(delayed["stages"][1]["code"], 7, "wait for the final exit status after EOF");
 
 var fixture = path.abs("process_fixture/process_child_opts.cies");
 var opts = process.pipeline({
