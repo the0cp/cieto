@@ -1,6 +1,20 @@
-# Cieto
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/cieto-horizontal-dark.svg">
+    <img src="assets/cieto-horizontal.svg" width="310" alt="Cieto">
+  </picture>
+</h1>
 
-A compact C-family scripting language and embeddable register-based virtual machine implemented entirely in C.
+<p align="center">
+  <a href="manual.md">Manual</a> ·
+  <a href="examples/">Examples</a> ·
+  <a href="#building">Build</a> ·
+  <a href="#embedding-cieto-in-c">C API</a> ·
+  <a href="https://github.com/the0cp/cieto/blob/master/benchmarks/RESULTS.md">Benchmarks</a>
+</p>
+
+Cieto is a compact C-family scripting language for embedding in applications, chaining command-line tools, and writing glue code for AI agents.
+The compiler and register-based virtual machine are written entirely in C.
 
 Cieto takes its name from Latin *ciētō*, a future imperative form of *cieō* (“to set in motion”).
 
@@ -13,10 +27,9 @@ Cieto takes its name from Latin *ciētō*, a future imperative form of *cieō* (
 - Modules
 - Lists, maps, strings, and slicing
 - Small standard library
-- Direct child-process execution and pipelines with string input, configurable output handling, and timeouts
-- Manual / automatic GC modes
-
-See the included `manual.md` for a detailed language reference and usage examples: [https://github.com/the0cp/cieto/blob/master/manual.md](https://github.com/the0cp/cieto/blob/master/manual.md)
+- Direct process execution and pipelines with configurable I/O and timeouts
+- JSON encoding and decoding
+- Manual and automatic garbage collection
 
 ## What it looks like
 
@@ -50,7 +63,8 @@ for (var topic : topics) {
     print(next(name));
 }
 
-print("path: ${"examples" / "data" / "sample.txt"}");
+var sample = "examples" / "data" / "sample.txt";
+print("path: ${sample}");
 print("slice: ${"register-vm"[0:8]}, reverse: ${"Cieto"[::-1]}");
 
 var quoted = process.run({
@@ -67,9 +81,7 @@ print("shell exit code = ${_exit_code}");
 
 ## Examples
 
-More examples are available in `examples/`.
-
-Try more examples:
+Run the scripts in [`examples/`](examples/) from the repository root.
 
 ```sh
 ./build/debug/cieto examples/tour.cies
@@ -81,7 +93,7 @@ Try more examples:
 
 ## Building
 
-Requirements: GCC and CMake 3.21 or newer. The code uses GCC-specific techniques such as computed goto / dispatch table, so GCC is required. On Windows, GCC can be installed through MinGW-w64, Chocolatey, or MSYS2.
+Building Cieto requires GCC and CMake 3.21 or newer. The VM uses GCC's computed goto extension for bytecode dispatch. On Windows, you can install GCC through MinGW-w64, Chocolatey, or MSYS2.
 
 Clone the repo:
 
@@ -219,7 +231,7 @@ The embedding API currently supports these core operations:
 - `cie_vm_set_output()` and `cie_vm_set_error_output()` for capturing `print` output and runtime error output
 - `cie_vm_last_error()` for reading the latest compile, runtime, or allocation error
 
-More complete examples are in `examples/embedding/`.
+See the [embedding examples](examples/embedding/README.md) for complete C programs.
 
 ### Linking against an installed libcieto
 
@@ -261,6 +273,9 @@ ctest --preset release-windows --output-on-failure
 ```
 
 CTest covers the script suite in optimized and `--no-opt` modes, embedding API tests, frontend/compiler checks, numeric semantics, and benchmark smoke tests. Compiler optimizations must preserve stdout, stderr, exit status, and runtime behavior.
+
+In the [Linux pipeline benchmark](https://github.com/the0cp/cieto/blob/master/benchmarks/RESULTS.md#linux-process-pipelines), 100 Cieto processes each counted 1 MiB with `head | wc -c`.
+After the commands exited, the 100 processes holding the results had a combined proportional set size (PSS) of 16.19 MiB.
 
 ## Usage
 
@@ -304,8 +319,8 @@ chmod +x hello.cies
 ./hello.cies
 ```
 
-Check `manual.md` for language syntax, built-in functions, and examples.
+See the [manual](manual.md) for language syntax, built-in functions, and examples.
 
 ## License
 
-This project is distributed under the GNU GPL v3. See `gpl-3.0.txt` for details.
+This project is distributed under the [GNU GPL v3](gpl-3.0.txt).

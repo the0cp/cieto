@@ -4,7 +4,8 @@ Each benchmark defines one deterministic workload and runs it through
 `harness.cies`. The harness verifies the workload result before reporting a
 measurement, so a faster but incorrect execution is always a failure.
 
-Commands and recorded measurements are maintained in [`RESULTS.md`](RESULTS.md).
+See [the v0.5.0 results](RESULTS.md) for the Linux and Windows measurements,
+including [memory use across 100 processes](RESULTS.md#linux-process-pipelines).
 
 ## Run and compare the suite
 

@@ -22,6 +22,12 @@ This file records user-visible changes to Cieto.
 - Captured process output can reuse its read buffer as a VM string. Linux
   pipelines can wake on child exit after the streams close when pidfds are available.
 
+### Performance
+
+- Compared with 0.4.0, the GC churn benchmark took 24.1% less time on Linux
+  and 26.2% less on Windows. Object dispatch took 16.5% and 16.4% less time,
+  respectively. See the [benchmark results](benchmarks/RESULTS.md).
+
 ### Fixed
 
 - Global and module value arrays now grow only when full. Bytecode line data

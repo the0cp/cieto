@@ -392,6 +392,14 @@ install(FILES README.md manual.md LICENSE gpl-3.0.txt
     DESTINATION ${CMAKE_INSTALL_DOCDIR}
 )
 
+install(FILES
+    assets/cieto.svg
+    assets/cieto-dark.svg
+    assets/cieto-horizontal.svg
+    assets/cieto-horizontal-dark.svg
+    DESTINATION ${CMAKE_INSTALL_DOCDIR}/assets
+)
+
 install(DIRECTORY examples/
     DESTINATION ${CMAKE_INSTALL_DOCDIR}/examples
     FILES_MATCHING
