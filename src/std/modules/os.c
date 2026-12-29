@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 #include "mem.h"
 #include "registry.h"
@@ -130,18 +131,25 @@ static Value os_setenv(VM* vm, int argCount, Value* args){
 }
 
 static Value os_exit(VM* vm, int argCount, Value* args){
-    int exitCode = 0;
-    if(argCount > 0 && IS_NUM(args[0])){
-        exitCode = (int)AS_NUM(args[0]);
-    }
-
-    if(!vm->allowProcessExit){
+    if(vm->exitPolicy == EXIT_DISABLED){
         runtimeError(vm, "os.exit() is disabled when Cieto is embedded.");
         return NULL_VAL;
     }
-    
+    int exitCode = 0;
+    if(argCount > 0 && IS_NUM(args[0])){
+        double code = AS_NUM(args[0]);
+        if(!(code >= INT_MIN && code <= INT_MAX)){
+            runtimeError(vm, "os.exit() code is out of range.");
+            return NULL_VAL;
+        }
+        exitCode = (int)code;
+    }
+
+    if(vm->exitPolicy == EXIT_SCRIPT){
+        vm->exitCode = exitCode;
+        unwindVM(vm, VM_SCRIPT_EXIT);
+    }
     exit(exitCode);
-    return NULL_VAL; // Unreachable
 }
 
 static void defineArgv(VM* vm, ObjectModule* module){
@@ -153,7 +161,11 @@ static void defineArgv(VM* vm, ObjectModule* module){
 
     for(int i = 0; i < vm->argc; i++){
         const char* raw = vm->argv[i];
-        ObjectString* arg = copyString(vm, raw, (int)strlen(raw));
+        size_t length = strlen(raw);
+        if(length > INT_MAX){
+            raiseVMError(vm, VM_RUNTIME_ERROR, "Script argument is too long.");
+        }
+        ObjectString* arg = copyString(vm, raw, (int)length);
         push(vm, OBJECT_VAL(arg));
         appendToList(vm, argvList, OBJECT_VAL(arg));
         pop(vm);    // arg

@@ -1,3 +1,5 @@
+#include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +24,10 @@ static void hostAdd(CieCall* call, void* userData) {
     }
 
     cie_call_return_number(call, left + right);
+}
+
+static void hostNaN(CieCall* call, void* userData) {
+    cie_call_return_number(call, *(const double*)userData);
 }
 
 static int reportFailure(CieVM* vm, const char* operation,
@@ -111,6 +117,20 @@ static int runTest(CieVM* vm) {
     }
 
     printf("C -> Cieto -> C result: %.14g\n", result.as.number);
+
+    // This quiet NaN has the same bits as the VM's internal null tag.
+    uint64_t bits = UINT64_C(0x7ffc000000000001);
+    double number;
+    memcpy(&number, &bits, sizeof(number));
+    CieValue echoed;
+    if(cie_vm_register_native(vm, "hostNaN", hostNaN, &number) != CIE_STATUS_OK ||
+       cie_vm_call(vm, "echoString", CIE_ARGS(cie_num(number)), &echoed) != CIE_STATUS_OK ||
+       cie_vm_call(vm, "hostNaN", 0, NULL, &result) != CIE_STATUS_OK ||
+       echoed.type != CIE_VALUE_NUMBER || !isnan(echoed.as.number) ||
+       result.type != CIE_VALUE_NUMBER || !isnan(result.as.number)){
+        fprintf(stderr, "A NaN argument or native result changed type.\n");
+        return 1;
+    }
 
     const char stringBytes[] = {'C', 'i', 'e', '\0', 't', 'o'};
     CieValue stringArg = cie_value_string(stringBytes, sizeof(stringBytes));

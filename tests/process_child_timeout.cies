@@ -1,4 +1,12 @@
 import "os";
 import "process";
 
-process.run([os.getenv("CIETO_EXEC"), os.argv[1]]);
+if (os.argv[1] == "--interrupt") {
+    # The outer test owns stdout. A surviving child would write to it after the CLI exits.
+    process.run(["/bin/sh", "-c", "echo ready; kill -TERM \"$PPID\"; sleep 1; echo survived"], {
+        timeout = 5,
+        stdout = "inherit"
+    });
+} else {
+    process.run([os.getenv("CIETO_EXEC"), os.argv[1]]);
+}

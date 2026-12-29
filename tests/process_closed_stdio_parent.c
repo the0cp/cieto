@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifdef _WIN32
 #include <io.h>
@@ -29,6 +30,15 @@ int main(int argc, char** argv){
     close(STDIN_FILENO);
     close(STDOUT_FILENO);
     close(STDERR_FILENO);
+
+    if(strcmp(argv[3], "--broken-stderr") == 0){
+        int fds[2];
+        if(pipe(fds) != 0 || dup2(fds[1], STDERR_FILENO) < 0){
+            return 125;
+        }
+        close(fds[0]);
+        close(fds[1]);
+    }
 
     char* const childArgs[] = {argv[1], argv[2], argv[3], NULL};
     execv(argv[1], childArgs);

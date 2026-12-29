@@ -56,6 +56,11 @@ static inline double valueToNum(Value value) {
     return num;
 }
 
+static inline bool isIntegerNumber(double number){
+    // Check the range before converting. INT64_MAX rounds up to 2^63 as a double.
+    return number >= -0x1p63 && number < 0x1p63 && number == (int64_t)number;
+}
+
 typedef struct{
     Value* values;
     size_t count;

@@ -36,6 +36,10 @@ assert.eq(dict[10], "ten", "Map integer key access");
 
 dict["new"] = 99;
 assert.eq(dict["new"], 99, "Map value assignment");
+assert.eq(dict["renew".sub(2, 5)], 99, "Equal string keys need not be the same object");
+
+dict[0] = "zero";
+assert.eq(dict[-0.0], "zero", "Map keys use numeric equality for signed zero");
 
 dict["a"] = 2;
 assert.eq(dict["a"], 2, "Map existing key update");

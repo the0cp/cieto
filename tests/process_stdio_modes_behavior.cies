@@ -11,9 +11,11 @@ assert.eq(captured["stderr"], "captured stderr\n", "capture reads stderr");
 
 var inherited = process.run({
     argv = [child, "write", "inherited"],
+    maxCaptureBytes = 1,
     stdout = "inherit",
     stderr = "inherit"
 });
+assert.ok(!inherited["stdoutTruncated"] and !inherited["stderrTruncated"], "inherit bypasses limits");
 assert.eq(inherited["stdout"], null, "inherit does not capture stdout");
 assert.eq(inherited["stderr"], null, "inherit does not capture stderr");
 
@@ -33,9 +35,11 @@ assert.eq(mixedErr["stderr"], null, "mixed mode inherits stderr");
 
 var discarded = process.run({
     argv = [child, "write", "discarded"],
+    maxCaptureBytes = 1,
     stdout = "discard",
     stderr = "discard"
 });
+assert.ok(!discarded["stdoutTruncated"] and !discarded["stderrTruncated"], "discard bypasses limits");
 assert.eq(discarded["stdout"], null, "discard does not capture stdout");
 assert.eq(discarded["stderr"], null, "discard does not capture stderr");
 

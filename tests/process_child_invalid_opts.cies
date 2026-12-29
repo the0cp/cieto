@@ -51,6 +51,16 @@ if (mode == "opts_type") {
     process.run({argv = ["unused"], stderr = []});
 } else if (mode == "stderr_value") {
     process.run({argv = ["unused"], stderr = "tee"});
+} else if (mode == "limit_type") {
+    process.run(["unused"], {maxCaptureBytes = "10"});
+} else if (mode == "limit_zero") {
+    process.run({argv = ["unused"], maxCaptureBytes = 0});
+} else if (mode == "limit_fraction") {
+    process.pipeline([["unused"]], {maxCaptureBytes = 1.5});
+} else if (mode == "limit_large") {
+    process.run(["unused"], {maxCaptureBytes = 2147483648});
+} else if (mode == "limit_infinite") {
+    process.run(["unused"], {maxCaptureBytes = 1e999});
 } else if (mode == "timeout_type") {
     process.run({argv = ["unused"], timeout = "1"});
 } else if (mode == "timeout_zero") {

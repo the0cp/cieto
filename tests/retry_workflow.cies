@@ -1,0 +1,57 @@
+import "assert.cies";
+import "fs";
+import "json";
+import "os";
+import "path";
+import "process";
+import "time";
+
+var cieto = os.argv[1];
+var host = os.argv[2];
+var child = os.argv[3];
+var cli = "examples/checks/run.cies";
+
+func execute(argv, code, logPath) {
+    var result = process.run(argv, {env = {CIETO_CHECK_LOG = logPath}, timeout = 10});
+    if (result["code"] != code) print(result["stderr"]);
+    assert.eq(result["code"], code, "workflow exit status");
+    return json.decode(result["stdout"])["checks"];
+}
+
+var checks = execute([cieto, cli, "--retry", "close", child, "close", "exit127", "duplex"], 1, "");
+assert.eq(checks[0]["attempts"].size(), 1, "skip a selected check that passed");
+assert.eq(checks[1]["attempts"].size(), 1, "leave other failed checks alone");
+var exited = checks[1]["attempts"][0];
+assert.ok(exited["started"] and exited["code"] == 127, "preserve a real exit 127");
+assert.ok(checks[2]["attempts"][0]["stderrTruncated"], "flag a clipped stream");
+
+var missing = execute([host, child + ".missing tool", "close"], 1, "")[0]["attempts"][0];
+assert.ok(!missing["started"] and missing["code"] == 127, "distinguish a missing runner");
+
+var noScript = process.run([path.abs(host), child, "close"], {cwd = "tests", timeout = 10});
+assert.eq(noScript["code"], 2, "missing entry script is a host failure");
+assert.eq(noScript["stderr"].split("run.cies").size(), 2, "report the missing script once");
+
+var usage = process.run([host], {timeout = 10});
+assert.eq(usage["code"], 64, "the script owns argument validation");
+assert.ok(usage["stdout"].find("Usage:") >= 0, "host uses the script's usage message");
+
+# Count real launches independently of the report, including paths with spaces.
+var prefix = path.dirname(path.abs(host)) / ("retry workflow " + time.steady());
+var good = prefix + " good.cies";
+var flaky = prefix + " flaky.cies";
+var logPath = prefix + ".log";
+var record = "import \"fs\"; import \"os\";\n"
+           + "var marker = os.argv[0] + \".seen\";\n"
+           + "fs.append(marker, \"x\");\n";
+fs.write(good, record);
+fs.write(flaky, record + "if (fs.read(marker) == \"x\") { print(\"first try\"); os.exit(7); }\n");
+var recovered = execute([host, "--retry", flaky, cieto, good, flaky], 0, logPath);
+var attempts = recovered[1]["attempts"];
+assert.eq(fs.read(good + ".seen"), "x", "do not rerun a successful script");
+assert.eq(fs.read(flaky + ".seen"), "xx", "rerun the selected failure once");
+assert.ok(attempts[0]["code"] == 7 and attempts[1]["ok"], "retain both attempts");
+assert.eq(attempts[0]["log"], logPath, "report the requested log path");
+assert.ok(fs.read(logPath).find("first try") >= 0, "preserve failure output outside JSON");
+
+for (var file : [good, flaky, good + ".seen", flaky + ".seen", logPath]) fs.remove(file);

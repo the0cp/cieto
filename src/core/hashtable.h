@@ -39,10 +39,9 @@ static inline bool tableNextEntry(HashTable* table, int* cursor, Entry** entry){
     return false;
 }
 
-ObjectString* tableGetInternedString(VM* vm, HashTable* table, const char* chars, int len, uint64_t hash);
+uint64_t hashString(const char* key, int len, uint64_t seed);
+const Entry* tableFindString(VM* vm, const HashTable* table, const char* chars, int len, uint64_t hash);
 void tableRemoveWhite(VM* vm, HashTable* table);
 void markTable(VM* vm, HashTable* table);
-
-static uint64_t hashValue(Value value, uint64_t seed);
 
 #endif

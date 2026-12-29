@@ -16,9 +16,7 @@
 
 void freeProcBuffer(ProcBuffer* buf){
     free(buf->storage);
-    buf->storage = NULL;
-    buf->len = 0;
-    buf->capacity = 0;
+    *buf = (ProcBuffer){0};
 }
 
 static bool growProcBuffer(ProcBuffer* buf, size_t need){
@@ -34,6 +32,9 @@ static bool growProcBuffer(ProcBuffer* buf, size_t need){
         capacity *= 2;
     }
 
+    if(buf->limit != 0 && capacity > buf->limit){
+        capacity = buf->limit;
+    }
     if(capacity > SIZE_MAX - sizeof(ObjectString) - 1){
         return false;
     }
@@ -48,6 +49,11 @@ static bool growProcBuffer(ProcBuffer* buf, size_t need){
 }
 
 bool appendProcBuffer(ProcBuffer* buf, const char* data, size_t len){
+    // Keep draining the pipe even after the retained prefix is full.
+    if(buf->limit != 0 && len > buf->limit - buf->len){
+        len = buf->limit - buf->len;
+        buf->truncated = true;
+    }
     if(len == 0){
         return true;
     }
@@ -220,6 +226,17 @@ static bool readSpecMap(VM* vm, ObjectMap* map, const char* field, ProcSpec* spe
             if(!readOutputMode(vm, name, key, entry->value, &spec->opts.stderrMode)){
                 return false;
             }
+        }else if(strEq(key, "maxCaptureBytes")){
+            if(!IS_NUM(entry->value)){
+                runtimeError(vm, "%s maxCaptureBytes must be a number.\n", name);
+                return false;
+            }
+            double bytes = AS_NUM(entry->value);
+            if(!isfinite(bytes) || bytes < 1 || bytes > INT_MAX || trunc(bytes) != bytes){
+                runtimeError(vm, "%s maxCaptureBytes must be an integer from 1 to %d.\n", name, INT_MAX);
+                return false;
+            }
+            spec->opts.maxCaptureBytes = (uint32_t)bytes;
         }else if(strEq(key, "timeout")){
             if(!IS_NUM(entry->value)){
                 runtimeError(vm, "%s timeout must be a number.\n", name);
@@ -347,6 +364,9 @@ static Value makeResult(VM* vm, const ProcOpts* opts, ProcRun* run){
 
     ObjectMap* result = newMap(vm);
     push(vm, OBJECT_VAL(result));
+    if(opts->maxCaptureBytes != 0){
+        mapCString(vm, result, "stdoutTruncated", BOOL_VAL(run->out.truncated));
+    }
     mapCString(vm, result, "stdout", makeOutput(vm, opts->stdoutMode, &run->out));
     mapCString(vm, result, "ok", BOOL_VAL(ok));
     mapCString(vm, result, "timedOut", BOOL_VAL(run->timedOut));
@@ -365,11 +385,14 @@ static Value makeResult(VM* vm, const ProcOpts* opts, ProcRun* run){
             push(vm, OBJECT_VAL(entry));
             appendToList(vm, stages, OBJECT_VAL(entry));
             pop(vm);
-            mapCString(vm, entry, "started", BOOL_VAL(stage->started));
         }
+        mapCString(vm, entry, "started", BOOL_VAL(stage->started));
         bool hasCode = stage->hasCode && (opts->pipeline || !run->timedOut);
         Value code = hasCode ? NUM_VAL((double)stage->code) : NULL_VAL;
         mapCString(vm, entry, "code", code);
+        if(opts->maxCaptureBytes != 0){
+            mapCString(vm, entry, "stderrTruncated", BOOL_VAL(stage->err.truncated));
+        }
         mapCString(vm, entry, "stderr", makeOutput(vm, opts->stderrMode, &stage->err));
     }
 
@@ -384,7 +407,10 @@ static Value execute(VM* vm, int argCount, Value* args, bool pipeline){
     }
 
     const char* name = procName(&spec.opts);
-    ProcRun run = {.count = pipeline ? spec.commands->count : 1};
+    ProcRun run = {
+        .count = pipeline ? spec.commands->count : 1,
+        .out.limit = spec.opts.maxCaptureBytes
+    };
     run.stages = calloc((size_t)run.count, sizeof(ProcStage));
     if(run.stages == NULL){
         runtimeError(vm, "%s could not allocate stages.\n", name);
@@ -403,6 +429,7 @@ static Value execute(VM* vm, int argCount, Value* args, bool pipeline){
             }
             argv = AS_LIST(stage);
         }
+        run.stages[i].err.limit = spec.opts.maxCaptureBytes;
         run.stages[i].argv = makeArgv(vm, name, argv);
         if(run.stages[i].argv == NULL){
             goto cleanup;

@@ -1,0 +1,3 @@
+var initialized = false;
+import "../process_child_error.cies";
+initialized = true;

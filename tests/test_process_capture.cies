@@ -1,0 +1,56 @@
+import "assert.cies";
+import "gc";
+import "os";
+import "process";
+
+var child = os.getenv("CIETO_PROCESS_STDIO_CHILD");
+var echo = [child, "echo"];
+var bytes = "a\0b";
+
+var exact = process.run(echo, {stdin = bytes, maxCaptureBytes = 3});
+var longer = process.run(echo, {stdin = bytes + "c", maxCaptureBytes = 3});
+assert.eq(exact["stdout"], bytes, "keep exactly the requested bytes");
+assert.ok(!exact["stdoutTruncated"], "reaching the limit is not truncation");
+assert.eq(longer["stdout"], bytes, "preserve a binary prefix");
+assert.ok(longer["ok"] and longer["stdoutTruncated"], "one extra byte marks truncation");
+assert.ok(!longer["stderrTruncated"], "an empty stream is complete");
+var largest = process.run(echo, {stdin = bytes, maxCaptureBytes = 2147483647});
+assert.eq(largest["stdout"], bytes, "a large ceiling still permits short captures");
+
+var missing = process.run({
+    argv = ["cieto_missing_limited_capture_60b811"],
+    maxCaptureBytes = 4
+});
+assert.ok(!missing["started"] and missing["code"] == 127, "preserve failed startup status");
+assert.eq(missing["stderr"], "proc", "limit launch diagnostics too");
+assert.ok(missing["stderrTruncated"], "mark truncated launch diagnostics");
+
+# Write more than a pipe can hold on both streams while feeding binary stdin.
+var input = "abc\0";
+for (var i = 0; i < 17; i++) input += input;
+var duplex = [child, "duplex"];
+var limit = 16 * 1024 + 1;  # Larger than a single read on both platforms.
+var piped = process.pipeline({
+    stages = [duplex, duplex, echo],
+    stdin = input,
+    maxCaptureBytes = limit,
+    timeout = 5
+});
+gc.collect();
+assert.ok(piped["ok"] and piped["stdoutTruncated"], "internal pipes still transfer the full stream");
+assert.eq(piped["stdout"], input[:limit], "capture across a read boundary");
+for (var i = 0; i < 2; i++) {
+    var stage = piped["stages"][i];
+    assert.eq(stage["stderr"].len(), limit, "each stage gets an independent stderr limit");
+    assert.ok(stage["stderrTruncated"] and stage["code"] == 0, "keep draining after the limit");
+}
+assert.ok(!piped["stages"][2]["stderrTruncated"], "truncation belongs to an individual stream");
+
+var expired = process.pipeline([[child, "sleep"], [child, "write", "log"]], {
+    maxCaptureBytes = 3,
+    timeout = 0.5
+});
+assert.ok(expired["timedOut"] and !expired["ok"], "keep the deadline after filling both buffers");
+assert.eq(expired["stdout"], "log", "retain the prefix collected before timeout");
+assert.ok(expired["stdoutTruncated"] and expired["stages"][1]["stderrTruncated"],
+          "timeout preserves both truncation flags");

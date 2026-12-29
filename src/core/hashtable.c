@@ -21,6 +21,10 @@ void initHashTable(HashTable* table){
     table->version = 1;
 }
 
+uint64_t hashString(const char* key, int len, uint64_t seed){
+    return XXH3_64bits_withSeed(key, (size_t)len, seed);
+}
+
 static uint64_t hashValue(Value value, uint64_t seed){
     if(IS_STRING(value)){
         return AS_STRING(value)->hash;
@@ -74,7 +78,12 @@ static Entry* findEntry(Entry* entries, int capacity, Value key, uint64_t seed){
         Entry* bucket = &entries[cur_index];
 
         if(IS_EMPTY(bucket->key)){
-            return NULL;    
+            return NULL;
+        }
+
+        // Interned keys often match by identity. Numbers still need numeric equality.
+        if(bucket->key == key && IS_OBJECT(key)){
+            return bucket;
         }
 
         uint64_t bucket_hash = hashValue(bucket->key, seed);
@@ -304,7 +313,7 @@ bool tableMerge(VM* vm, HashTable* from, HashTable* to){
     return true;
 }
 
-ObjectString* tableGetInternedString(VM* vm, HashTable* table, const char* chars, int len, uint64_t hash){
+const Entry* tableFindString(VM* vm, const HashTable* table, const char* chars, int len, uint64_t hash){
     if(table->count == 0){
         return NULL;
     }
@@ -329,12 +338,10 @@ ObjectString* tableGetInternedString(VM* vm, HashTable* table, const char* chars
             return NULL;
         }
 
-        if(IS_STRING(entry->key)){
-            ObjectString* keyStr = AS_STRING(entry->key);
-            if(keyStr->length == len && 
-                keyStr->hash == hash &&
-                memcmp(keyStr->chars, chars, len) == 0){
-                return keyStr;
+        if(entry_hash == hash && IS_STRING(entry->key)){
+            const ObjectString* keyStr = AS_STRING(entry->key);
+            if(keyStr->length == (size_t)len && memcmp(keyStr->chars, chars, len) == 0){
+                return entry;
             }
         }
 

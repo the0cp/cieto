@@ -1,0 +1,16 @@
+import "os";
+import "workflow.cies";
+
+var args = os.argv[1:];
+var retry = null;
+if (args.size() >= 2 and args[0] == "--retry") {
+    retry = args[1];
+    args = args[2:];
+}
+if (args.size() < 2) {
+    print("Usage: cieto examples/checks/run.cies [--retry NAME] RUNNER NAME...");
+    os.exit(64);
+}
+
+var report = workflow.run(args[0], args[1:]);
+if (!workflow.finish(report, retry)) os.exit(1);

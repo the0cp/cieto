@@ -1,0 +1,14 @@
+import "os";
+import "lib/inner.cies";
+
+func finish() {
+    os.exit(inner.answer);
+}
+
+if (os.argv[0] != "module_cases/run_file.cies") os.exit(90);
+inner.answer = inner.answer + 256;
+if (os.argv.size() > 1) {
+    if (os.argv[1:] != ["--help", "", "two words", "a\"b"]) os.exit(91);
+    finish();
+    os.exit(92);
+}

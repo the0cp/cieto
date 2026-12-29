@@ -104,6 +104,15 @@ inline static char normalizeSep(){
     return '/';  // Use '/' as the normalized separator
 }
 
+static bool endWith(const char* str, const char* suffix){
+    size_t len = strlen(str);
+    size_t suffixLen = strlen(suffix);
+
+    if(suffixLen > len) return false;
+
+    return memcmp(str + len - suffixLen, suffix, suffixLen) == 0;
+}
+
 static char* normalizeScriptPath(const char* path){
     if(path == NULL){
         return NULL;
@@ -184,7 +193,9 @@ static char* normalizeScriptPath(const char* path){
         parts[partCount++] = start;
     }
 
-    char* result = (char*)malloc(len + 1);
+    // A bare name denotes a native module. Keep "./gc" distinct from "gc" in the cache.
+    bool keepRelative = !absolute && partCount == 1 && !endWith(parts[0], ".cies");
+    char* result = (char*)malloc(len + (keepRelative ? 3 : 1));
     if(result == NULL){
         free(work);
         free(parts);
@@ -200,6 +211,9 @@ static char* normalizeScriptPath(const char* path){
         if(pos > 0 && result[pos - 1] != normalizeSep()){
             result[pos++] = normalizeSep();
         }
+    }else if(keepRelative){
+        result[pos++] = '.';
+        result[pos++] = normalizeSep();
     }
 
     for(size_t i = 0; i < partCount; i++){
@@ -223,15 +237,6 @@ static char* normalizeScriptPath(const char* path){
     free(work);
 
     return result;
-}
-
-static bool endWith(const char* str, const char* suffix){
-    size_t len = strlen(str);
-    size_t suffixLen = strlen(suffix);
-
-    if(suffixLen > len) return false;
-
-    return memcmp(str + len - suffixLen, suffix, suffixLen) == 0;
 }
 
 static bool isScriptModule(const char* str){
@@ -286,9 +291,9 @@ static InterpreterStatus loadNativeModule(
     ObjectModule* module = newModule(vm, key, NULL, MODULE_NATIVE);
     push(vm, OBJECT_VAL(module));
 
-    tableSet(vm, &vm->modCache, OBJECT_VAL(key), OBJECT_VAL(module));
-
     nativeDef->initFunc(vm, module);
+    module->status = MODULE_LOADED;
+    tableSet(vm, &vm->modCache, OBJECT_VAL(key), OBJECT_VAL(module));
 
     result->module = module;
     result->closure = NULL;
@@ -308,9 +313,14 @@ static InterpreterStatus loadScriptModule(
 
     Value cache;
     if(tableGet(vm, &vm->modCache, OBJECT_VAL(spec), &cache)){
-        result->module = AS_MODULE(cache);
-        result->closure = NULL;
         pop(vm);    // spec
+        ObjectModule* module = AS_MODULE(cache);
+        if(module->status == MODULE_ERROR){
+            runtimeError(vm, "Module '%s' failed to initialize earlier.", spec->chars);
+            return VM_RUNTIME_ERROR;
+        }
+        // A circular import can see a module whose initializer is still running.
+        result->module = module;
         return VM_OK;
     }
 
@@ -342,7 +352,9 @@ static InterpreterStatus loadScriptModule(
     free(source);
 
     if(func == NULL){
-        runtimeError(vm, "Failed to compile module '%s'.", spec->chars);
+        if(vm->lastError[0] == '\0'){
+            runtimeError(vm, "Failed to compile module '%s'.", spec->chars);
+        }
         pop(vm);    // module
         pop(vm);    // moduleName
         pop(vm);    // spec
@@ -351,9 +363,6 @@ static InterpreterStatus loadScriptModule(
 
     func->type = TYPE_MODULE;
     push(vm, OBJECT_VAL(func));
-
-    tableSet(vm, &vm->modCache, OBJECT_VAL(spec), OBJECT_VAL(module));
-    // cache module after compilation to avoid infinite recursion on circular imports
 
     ObjectClosure* closure = newClosure(vm, func, &module->members);
     if(closure == NULL){
@@ -364,6 +373,11 @@ static InterpreterStatus loadScriptModule(
         pop(vm);    // spec
         return VM_COMPILE_ERROR;
     }
+
+    // Publish only once initialization is ready to run, before any nested imports.
+    push(vm, OBJECT_VAL(closure));
+    tableSet(vm, &vm->modCache, OBJECT_VAL(spec), OBJECT_VAL(module));
+    pop(vm);    // closure
 
     result->module = module;
     result->closure = closure;

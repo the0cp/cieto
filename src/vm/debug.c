@@ -89,11 +89,6 @@ static const char* opNames[] = {
     "OP_FOREACH",
 };
 
-int getLine(const Chunk* chunk, int offset){
-    if(offset < 0 || offset >= (int)chunk->count) return -1;
-    return chunk->lines[offset];
-}
-
 static ObjectString* getGlobalSlot(GlobalEnv* globals, uint32_t slot){
     if(globals == NULL)  return NULL;
 

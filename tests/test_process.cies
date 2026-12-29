@@ -29,6 +29,7 @@ var ok = process.run([
 ]);
 
 assert.eq(ok["code"], 0, "process.run success exit code");
+assert.ok(ok["started"], "process.run started the program");
 assert.eq(ok["ok"], true, "process.run success ok flag");
 assert.eq(ok["timedOut"], false, "process.run success timeout flag");
 assert.ok(ok["stdout"].find("process child stdout") >= 0, "process.run captures stdout");
@@ -41,13 +42,21 @@ assert.eq(fail["timedOut"], false, "process.run failure timeout flag");
 assert.ok(fail["code"] != 0, "process.run failure exit code");
 assert.ok(fail["stderr"].find("Division by zero") >= 0, "process.run captures stderr");
 
-var missing = process.run <| {
-    "argv": ["cieto_missing_command_for_process_test_9d354d87"]
-};
+var missingArgs = ["cieto_missing_command_for_process_test_9d354d87"];
+var missing = process.run <| {argv = missingArgs};
 
 assert.eq(missing["ok"], false, "process.run missing command ok flag");
+assert.eq(missing["started"], false, "process.run missing command was not started");
 assert.eq(missing["code"], 127, "process.run missing command exit code");
+assert.eq(missing["stdout"], "", "process.run missing command has empty stdout");
 assert.ok(missing["stderr"].find("process.run") >= 0, "process.run missing command stderr");
+
+var discard = {stdout = "discard", stderr = "discard"};
+var unavailable = process.run(missingArgs, discard);
+var exited = process.run([os.getenv("CIETO_PROCESS_STDIO_CHILD"), "exit127"], discard);
+assert.eq(unavailable["code"], 127, "missing command without captured output");
+assert.eq(exited["code"], 127, "program deliberately exited 127");
+assert.ok(!unavailable["started"] and exited["started"], "start status is independent of stderr");
 
 var optsChild = "process_fixture/process_child_opts.cies";
 if (!fs.exists(optsChild)) {
@@ -76,6 +85,7 @@ var badCwd = process.run([cieto, optsChild], {
 });
 
 assert.eq(badCwd["code"], 127, "process.run missing cwd exit code");
+assert.eq(badCwd["started"], false, "process.run could not start in a missing cwd");
 assert.eq(badCwd["ok"], false, "process.run missing cwd ok flag");
 
 var timeoutChild = "process_child_timeout.cies";
@@ -98,9 +108,16 @@ var timedOut = process.run <| {
 var timeoutElapsed = time.steady() - timeoutStart;
 
 assert.eq(timedOut["code"], null, "process.run timeout has no exit code");
+assert.ok(timedOut["started"], "process.run started the program before the timeout");
 assert.eq(timedOut["ok"], false, "process.run timeout ok flag");
 assert.eq(timedOut["timedOut"], true, "process.run timeout flag");
 assert.ok(timeoutElapsed < 5, "process.run returns promptly after timeout");
+
+if (path.sep() == "/") {
+    var interrupted = process.run([cieto, timeoutChild, "--interrupt"]);
+    assert.eq(interrupted["code"], 143, "the CLI exits on SIGTERM");
+    assert.eq(interrupted["stdout"], "ready\n", "an interrupted CLI reaps its timed process group");
+}
 
 var invalidChild = "process_child_invalid_opts.cies";
 if (!fs.exists(invalidChild)) {
@@ -125,6 +142,11 @@ var optErrs = [
     ["stdout_value", "stdout must be 'capture', 'inherit', or 'discard'"],
     ["stderr_type", "stderr must be a string"],
     ["stderr_value", "stderr must be 'capture', 'inherit', or 'discard'"],
+    ["limit_type", "maxCaptureBytes must be a number"],
+    ["limit_zero", "maxCaptureBytes must be an integer"],
+    ["limit_fraction", "process.pipeline maxCaptureBytes must be an integer"],
+    ["limit_large", "maxCaptureBytes must be an integer"],
+    ["limit_infinite", "maxCaptureBytes must be an integer"],
     ["timeout_type", "timeout must be a number"],
     ["timeout_zero", "timeout must be finite and greater than zero"],
     ["timeout_negative", "timeout must be finite and greater than zero"],

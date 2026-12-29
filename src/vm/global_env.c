@@ -1,5 +1,8 @@
 #include "global_env.h"
 
+#include <string.h>
+
+#include "hashtable.h"
 #include "mem.h"
 #include "object.h"
 #include "vm.h"
@@ -162,6 +165,25 @@ bool globalSetSlot(GlobalEnv* env, uint32_t slot, Value value){
 
     env->values[slot] = value;
     return true;
+}
+
+// A host name is not interned. Probe the name map directly, including on misses.
+bool globalGetBytes(VM* vm, GlobalEnv* env, const char* name, int len, Value* out){
+    const GlobalNameMap* map = &env->names;
+    if(map->capacity == 0) return false;
+
+    uint64_t hash = hashString(name, len, vm->hash_seed);
+    size_t mask = map->capacity - 1;
+    size_t index = (size_t)hash & mask;
+    for(;;){
+        const GlobalNameEntry* entry = &map->entries[index];
+        const ObjectString* key = entry->name;
+        if(key == NULL) return false;
+        if(key->hash == hash && key->length == (size_t)len && memcmp(key->chars, name, len) == 0){
+            return globalGetSlot(env, entry->slot, out);
+        }
+        index = (index + 1) & mask;
+    }
 }
 
 bool globalGetName(GlobalEnv* env, ObjectString* name, Value* out){

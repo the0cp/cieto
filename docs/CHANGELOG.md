@@ -4,13 +4,37 @@ This file records user-visible changes to Cieto.
 
 ## Unreleased
 
+### Added
+
+- `cieto --check` compiles one or more files without running them. Add `--json` for one diagnostic per line.
+- Runtime errors include a stack trace with file names and line numbers across modules.
+- `process.run()` sets `started` so callers can tell a missing program from one that exited with code 127.
+- `maxCaptureBytes` limits each captured stream in `process.run()` and `process.pipeline()`. The result flags any truncated output.
+- `cie_run_file` runs a script with its arguments and returns its exit code to C. The [check runner](../examples/embedding/README.md#retryc) uses the same script from C and the CLI.
+- C hosts can import modules, read members, call functions and keep values alive with `CieHandle`.
+- `cie_get` reads a nested List or Map in one call. `cie_size` counts entries and `cie_get_rooted` keeps a child alive independently.
+- `CIE_ARGS` and short constructors simplify C calls. `cie_argv` passes an entire argument vector as one List.
+- `CIE_TRY` propagates a failed status. `cie_vm_report_error` prints a diagnostic only if the VM hasn't already sent it.
+
 ### Changed
 
+- C calls prepare arguments directly on the VM stack.
+- Process capture reads larger blocks on POSIX and Windows.
+- `BUILD_TESTING=OFF` skips tests and examples by default. Build individual examples with the `cieto_embed_*` targets.
 - C sources now live under `src/`. The public header remains at `include/cieto.h`.
 - Moved `bench.cies` to `benchmarks/bench.cies`. Run the suite from the repository
   root with `cieto benchmarks/bench.cies run`.
 - The manual and logo files now live under `docs/` in the repository and in
   installed documentation. The full GPL text is in `LICENSE`.
+
+### Fixed
+
+- Cieto rejects source files containing a NUL byte before executing any code.
+- On POSIX, interrupting a timed command cleans up its process group. A closed stderr reader no longer hides launch failures.
+- Imports in functions bind the correct local. Failed initializers stay failed, and `./gc` no longer shares a cache entry with the built-in `gc`.
+- Closures keep captured locals after VM recovery. NaN values from C no longer collide with internal value tags.
+- Native and error callbacks reject attempts to reenter the same VM. Error callbacks preserve the original diagnostic.
+- The standalone CMake example searches `lib` and `lib64` and links the thread library on Unix.
 
 ## 0.5.0 - 2026-12-27
 

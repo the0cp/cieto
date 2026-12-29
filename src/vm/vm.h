@@ -20,12 +20,12 @@ typedef enum{
     VM_OK,
     VM_COMPILE_ERROR,
     VM_RUNTIME_ERROR,
-    VM_OUT_OF_MEMORY
+    VM_OUT_OF_MEMORY,
+    VM_SCRIPT_EXIT
 }InterpreterStatus;
 
 #define FRAMES_MAX 64
 #define STACK_MAX (FRAMES_MAX * 256)
-#define GLOBAL_STATCK_MAX 64
 #define MAX_DEFERS 255
 #define VM_ERROR_MESSAGE_MAX 512
 
@@ -49,6 +49,13 @@ typedef struct InvokeTarget{
     CFunc builtin;
 }InvokeTarget;
 
+typedef struct CieHandle{
+    VM* vm;
+    Value value;
+    struct CieHandle* prev;
+    struct CieHandle* next;
+}CieHandle;
+
 typedef struct GCStats{
     size_t count;
     size_t bytesBefore;
@@ -67,17 +74,10 @@ typedef struct VM{
     Value* stackTop;         // for alloc new CallFrame
     HashTable strings;
 
-    /*
-    HashTable globals;
-    HashTable* curGlobal;
-    HashTable* globalStack[GLOBAL_STATCK_MAX];
-    */
-    
     GlobalEnv globals;
     GlobalEnv* curGlobal;
-    GlobalEnv* globalStack[GLOBAL_STATCK_MAX];
-
-    int globalCnt;
+    ObjectModule* imports[FRAMES_MAX];
+    int importCount;
     HashTable modCache;
     Object* objects;
     ObjectString* initString;
@@ -109,19 +109,18 @@ typedef struct VM{
 
     bool hadRuntimeError;
 
-    /* Keeps a string returned by cie_vm_call() alive until the next call. */
+    /* Borrowed string result and explicitly retained host values. */
     Value apiResult;
+    CieHandle* handles;
 
     /* Recovery point for failures that cannot be threaded through every VM helper. */
     jmp_buf* errorTarget;
     InterpreterStatus errorStatus;
 
-    /*
-     * Whether script code may terminate the host process through os.exit().
-     * The CLI enables this to preserve its existing behavior.
-     * The public embedding API disables it.
-    */
-    bool allowProcessExit;
+    /* Only the CLI owns the process. The file runner captures os.exit instead. */
+    enum { EXIT_PROCESS, EXIT_DISABLED, EXIT_SCRIPT } exitPolicy;
+    int exitCode;
+    enum { DIAG_UNREPORTED, DIAG_REPORTING, DIAG_REPORTED } reportState;
 
     /*
      * Most recent compilation or runtime error.
@@ -141,8 +140,6 @@ void push(VM* vm, Value value);
 Value pop(VM* vm);
 Value peek(VM* vm, int distance);
 
-static bool checkAccess(VM* vm, ObjectClass* instanceKlass, ObjectString* fieldName);
-
 InterpreterStatus interpret(VM* vm, const char* code, const char* srcName);
 InterpreterStatus interpretWithOpts(
     VM* vm,
@@ -150,11 +147,10 @@ InterpreterStatus interpretWithOpts(
     const char* srcName,
     const CompileOpts* opts
 );
-InterpreterStatus vmCallValue(VM* vm, Value callee, int argCount, const Value* args, Value* result);
-static InterpreterStatus run(VM* vm);
-
-static bool call(VM* vm, ObjectClosure* closure, int argCnt, Value* initializedTop);
-static bool callValue(VM* vm, Value callee, int argCnt, Value* initializedTop);
+/* Enter from the host with [callee, args...] and leave one result on success. */
+InterpreterStatus vmCallStack(VM* vm, int argCount);
+/* Enter with an empty stack. On success the stack stays empty and the cache owns the module. */
+InterpreterStatus vmImport(VM* vm, ObjectString* spec, ObjectModule** result);
 
 void vmWrite(VM* vm, const char* text, size_t length);
 void vmWriteCString(VM* vm, const char* text);
@@ -162,6 +158,7 @@ void vmWriteError(VM* vm, const char* text, size_t length);
 void vmWriteErrorCString(VM* vm, const char* text);
 
 void runtimeError(VM* vm, const char* format, ...);
+_Noreturn void unwindVM(VM* vm, InterpreterStatus status);
 _Noreturn void raiseVMError(VM* vm, InterpreterStatus status, const char* message);
 
 #endif // CIETO_VM_H

@@ -37,6 +37,7 @@ bool globalEnsureSlot(VM* vm, GlobalEnv* env, ObjectString* name, uint32_t* slot
 bool globalGetSlot(GlobalEnv* env, uint32_t slot, Value* out);
 bool globalSetSlot(GlobalEnv* env, uint32_t slot, Value value);
 
+bool globalGetBytes(VM* vm, GlobalEnv* env, const char* name, int len, Value* out);
 bool globalGetName(GlobalEnv* env, ObjectString* name, Value* out);
 bool globalSetName(VM* vm, GlobalEnv* env, ObjectString* name, Value value);
 

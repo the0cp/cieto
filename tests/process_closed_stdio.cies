@@ -4,6 +4,16 @@ import "process";
 
 var child = os.argv[1];
 
+if (child == "--broken-stderr") {
+    var missing = ["cieto_missing_closed_stderr_2d401c"];
+    var opts = {stderr = "inherit"};
+    var single = process.run(missing, opts);
+    var stage = process.pipeline([missing], opts)["stages"][0];
+    assert.ok(!single["started"] and single["code"] == 127, "a broken stderr cannot mask a failed launch");
+    assert.ok(!stage["started"] and stage["code"] == 127, "preserve the failed pipeline stage");
+    os.exit(0);
+}
+
 var echoed = process.run({
     argv = [child, "echo"],
     stdin = "closed stdio\n"

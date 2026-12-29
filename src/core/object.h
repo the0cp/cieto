@@ -170,8 +170,9 @@ typedef enum{
     MODULE_ERROR
 }ModuleStatus;
 
-typedef struct ObjectModule{
+typedef struct CieModule{
     Object obj;
+    VM* vm;
     ObjectString* path;
     ObjectString* name;
     ModuleKind kind;

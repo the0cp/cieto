@@ -13,16 +13,26 @@ if(CIETO_ROOT STREQUAL "")
     message(FATAL_ERROR "Set CIETO_ROOT to the Cieto install prefix, for example -DCIETO_ROOT=/path/to/install")
 endif()
 
-add_library(cieto STATIC IMPORTED)
+find_library(CIETO_LIBRARY NAMES cieto
+    PATHS "${CIETO_ROOT}"
+    PATH_SUFFIXES "${CMAKE_INSTALL_LIBDIR}" lib lib64
+    NO_DEFAULT_PATH NO_CACHE REQUIRED
+)
 
+add_library(cieto STATIC IMPORTED)
 set_target_properties(cieto PROPERTIES
-    IMPORTED_LOCATION "${CIETO_ROOT}/${CMAKE_INSTALL_LIBDIR}/libcieto.a"
+    IMPORTED_LOCATION "${CIETO_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${CIETO_ROOT}/${CMAKE_INSTALL_INCLUDEDIR}"
 )
 
+if(UNIX OR MINGW)
+    target_link_libraries(cieto INTERFACE m)
+endif()
+
+if(UNIX)
+    find_package(Threads REQUIRED)
+    target_link_libraries(cieto INTERFACE Threads::Threads)
+endif()
+
 add_executable(embed_app main.c)
 target_link_libraries(embed_app PRIVATE cieto)
-
-if(UNIX OR MINGW)
-    target_link_libraries(embed_app PRIVATE m)
-endif()

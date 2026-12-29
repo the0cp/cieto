@@ -12,6 +12,9 @@
 
 #include "process.h"
 
+// A larger read alone still wakes for each small pipeful on Windows.
+enum { PROC_PIPE_BYTES = 16 * 1024 };
+
 typedef struct{
     HANDLE pipe;
     HANDLE thread;
@@ -33,7 +36,7 @@ typedef struct{
 
 static DWORD WINAPI readPipeThread(LPVOID raw){
     PipeRead* read = (PipeRead*)raw;
-    char chunk[4096];
+    char chunk[PROC_PIPE_BYTES];
     DWORD got = 0;
 
     for(;;){
@@ -114,7 +117,7 @@ static bool makePipe(HANDLE* readEnd, HANDLE* writeEnd, bool parentReads){
     attrs.lpSecurityDescriptor = NULL;
     attrs.bInheritHandle = TRUE;
 
-    if(!CreatePipe(readEnd, writeEnd, &attrs, 0)){
+    if(!CreatePipe(readEnd, writeEnd, &attrs, PROC_PIPE_BYTES)){
         return false;
     }
 
@@ -641,7 +644,7 @@ bool runProc(VM* vm, const ProcOpts* opts, ProcRun* run){
     if(opts->timeoutMs > 0){
         group.deadline = GetTickCount64() + opts->timeoutMs;
     }
-    if(opts->pipeline || opts->timeoutMs > 0){
+    if(procNeedsGroup(opts)){
         group.job = makeJob();
         if(group.job == NULL){
             failure = "create process job";

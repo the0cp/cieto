@@ -112,110 +112,61 @@ if(NOT WIN32)
     )
 endif()
 
-add_executable(cieto_embed_basic
-    examples/embedding/basic.c
-)
-
-target_link_libraries(cieto_embed_basic
-    PRIVATE
-        libcieto
-)
-
-add_executable(cieto_embed_exit_policy
-    tests/embedding_exit_policy.c
-)
-
-target_link_libraries(cieto_embed_exit_policy
-    PRIVATE
-        libcieto
-)
-
-add_executable(cieto_embed_native_function
-    tests/embedding_native_function.c
-)
-
-target_link_libraries(cieto_embed_native_function
-    PRIVATE
-        libcieto
-)
-
-add_executable(cieto_embed_output_callback
-    tests/embedding_output_callback.c
-)
-
-target_link_libraries(cieto_embed_output_callback
-    PRIVATE
-        libcieto
-)
-
-add_executable(cieto_embed_call_script
-    tests/embedding_call_script.c
-)
-
-target_link_libraries(cieto_embed_call_script
-    PRIVATE
-        libcieto
-)
-
-add_executable(cieto_frontend_tests
-    tests/frontend.c
-)
-
-target_include_directories(cieto_frontend_tests
-    PRIVATE
-        ${CIETO_INTERNAL_INCLUDE_DIRS}
-)
-
-target_link_libraries(cieto_frontend_tests
-    PRIVATE
-        libcieto
-)
-
-add_executable(cieto_runtime_json_tests
-    tests/runtime_json.c
-)
-
-target_link_libraries(cieto_runtime_json_tests
-    PRIVATE
-        libcieto
-)
-
-add_executable(cieto_runtime_numeric_tests
-    tests/runtime_numeric.c
-)
-
-target_link_libraries(cieto_runtime_numeric_tests
-    PRIVATE
-        libcieto
-)
-
-add_executable(cieto_runtime_oop_tests
-    tests/runtime_oop.c
-)
-
-target_link_libraries(cieto_runtime_oop_tests
-    PRIVATE
-        libcieto
-)
-
-add_executable(cieto_runtime_fs_tests
-    tests/runtime_fs.c
-)
-
-target_link_libraries(cieto_runtime_fs_tests
-    PRIVATE
-        libcieto
-)
-
 include(CTest)
 
+# Keep the examples available as explicit targets in a library-only build.
+foreach(example IN ITEMS basic native_function call_script handles retry)
+    set(target "cieto_embed_${example}")
+    add_executable(${target} examples/embedding/${example}.c)
+    target_link_libraries(${target} PRIVATE libcieto)
+    if(NOT BUILD_TESTING)
+        set_target_properties(${target} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+    endif()
+endforeach()
+
 if(BUILD_TESTING)
-    add_executable(cieto_process_stdio_child
-        tests/process_stdio_child.c
+    add_executable(cieto_process_stdio_child tests/process_stdio_child.c)
+    add_executable(cieto_process_closed_stdio_parent tests/process_closed_stdio_parent.c)
+
+    add_custom_target(check
+        COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
+        DEPENDS cieto cieto_process_stdio_child cieto_process_closed_stdio_parent cieto_embed_retry
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     )
 
-    add_executable(cieto_process_closed_stdio_parent
-        tests/process_closed_stdio_parent.c
+    function(cieto_c_test name)
+        set(target "cieto_${name}_tests")
+        add_executable(${target} tests/${name}.c)
+        target_link_libraries(${target} PRIVATE libcieto)
+        add_test(NAME cieto_${name} COMMAND ${target} ${ARGN})
+        add_dependencies(check ${target})
+    endfunction()
+
+    cieto_c_test(frontend)
+    target_include_directories(cieto_frontend_tests PRIVATE ${CIETO_INTERNAL_INCLUDE_DIRS})
+    foreach(name IN ITEMS runtime_fs runtime_json runtime_numeric runtime_oop
+                          embedding_exit_policy embedding_native_function embedding_call_script
+                          embedding_modules embedding_collections embedding_run_file embedding_output_callback)
+        cieto_c_test(${name})
+    endforeach()
+    cieto_c_test(embedding_handles $<TARGET_FILE:cieto_process_stdio_child>)
+    set_tests_properties(cieto_embedding_modules cieto_embedding_run_file PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/tests"
+    )
+
+    add_test(NAME cieto_embedding_basic COMMAND cieto_embed_basic)
+    add_dependencies(check cieto_embed_basic)
+    foreach(example IN ITEMS native_function call_script handles)
+        add_test(NAME cieto_example_${example} COMMAND cieto_embed_${example})
+        add_dependencies(check cieto_embed_${example})
+    endforeach()
+
+    file(GLOB_RECURSE CIETO_PROJECT_SCRIPTS CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/examples/*.cies"
+        "${CMAKE_SOURCE_DIR}/benchmarks/*.cies"
+    )
+    add_test(NAME cieto_check_project
+        COMMAND cieto --check "${CMAKE_SOURCE_DIR}/build.cies" ${CIETO_PROJECT_SCRIPTS}
     )
 
     file(GLOB CIETO_SCRIPT_TESTS
@@ -286,6 +237,27 @@ if(BUILD_TESTING)
     )
     set_tests_properties(cieto_process_closed_stdio PROPERTIES TIMEOUT 60)
 
+    if(NOT WIN32)
+        add_test(
+            NAME cieto_process_broken_stderr
+            COMMAND
+                $<TARGET_FILE:cieto_process_closed_stdio_parent>
+                $<TARGET_FILE:cieto>
+                "${CMAKE_SOURCE_DIR}/tests/process_closed_stdio.cies"
+                --broken-stderr
+        )
+        set_tests_properties(cieto_process_broken_stderr PROPERTIES TIMEOUT 60)
+    endif()
+
+    add_test(
+        NAME cieto_check_cli
+        COMMAND $<TARGET_FILE:cieto> "${CMAKE_SOURCE_DIR}/tests/check_cli.cies" $<TARGET_FILE:cieto>
+    )
+    set_tests_properties(cieto_check_cli PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        TIMEOUT 30
+    )
+
     add_test(
         NAME cieto_dump_no_opt
         COMMAND $<TARGET_FILE:cieto> --no-opt --dump "${CMAKE_SOURCE_DIR}/tests/test_constant_folding.cies"
@@ -306,76 +278,18 @@ if(BUILD_TESTING)
     )
 
     add_test(
-        NAME cieto_embedding_basic
-        COMMAND $<TARGET_FILE:cieto_embed_basic>
+        NAME cieto_retry_workflow
+        COMMAND
+            $<TARGET_FILE:cieto>
+            "${CMAKE_SOURCE_DIR}/tests/retry_workflow.cies"
+            $<TARGET_FILE:cieto>
+            $<TARGET_FILE:cieto_embed_retry>
+            $<TARGET_FILE:cieto_process_stdio_child>
     )
-
-    add_test(
-        NAME cieto_embedding_exit_policy
-        COMMAND $<TARGET_FILE:cieto_embed_exit_policy>
+    set_tests_properties(cieto_retry_workflow PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        TIMEOUT 60
     )
-
-    add_test(
-        NAME cieto_embedding_native_function
-        COMMAND $<TARGET_FILE:cieto_embed_native_function>
-    )
-
-    add_test(
-        NAME cieto_embedding_call_script
-        COMMAND $<TARGET_FILE:cieto_embed_call_script>
-    )
-
-    add_test(
-        NAME cieto_embedding_output_callback
-        COMMAND $<TARGET_FILE:cieto_embed_output_callback>
-    )
-
-    add_test(
-        NAME cieto_frontend
-        COMMAND $<TARGET_FILE:cieto_frontend_tests>
-    )
-
-    add_test(
-        NAME cieto_runtime_fs
-        COMMAND $<TARGET_FILE:cieto_runtime_fs_tests>
-    )
-
-    add_test(
-        NAME cieto_runtime_json
-        COMMAND $<TARGET_FILE:cieto_runtime_json_tests>
-    )
-
-    add_test(
-        NAME cieto_runtime_numeric
-        COMMAND $<TARGET_FILE:cieto_runtime_numeric_tests>
-    )
-
-    add_test(
-        NAME cieto_runtime_oop
-        COMMAND $<TARGET_FILE:cieto_runtime_oop_tests>
-    )
-endif()
-
-add_custom_target(check
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS
-        cieto
-        cieto_embed_basic
-        cieto_embed_exit_policy
-        cieto_embed_native_function
-        cieto_embed_call_script
-        cieto_embed_output_callback
-        cieto_frontend_tests
-        cieto_runtime_fs_tests
-        cieto_runtime_json_tests
-        cieto_runtime_numeric_tests
-        cieto_runtime_oop_tests
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-)
-
-if(BUILD_TESTING)
-    add_dependencies(check cieto_process_stdio_child)
-    add_dependencies(check cieto_process_closed_stdio_parent)
 endif()
 
 install(TARGETS cieto libcieto

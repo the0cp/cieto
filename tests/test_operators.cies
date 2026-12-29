@@ -55,6 +55,45 @@ assert.eq(oldField, 9, "property postfix result");
 assert.eq(box.Value, 8, "property postfix writes back");
 assert.eq(++box.Value, 9, "property prefix result");
 
+# Compound assignment
+method (b Box) adjust(delta) {
+    b.Value += delta;
+    b.Value -= 1;
+}
+var counter = Box();
+counter.adjust(5);
+assert.eq(counter.Value, 13, "update a field through the method receiver");
+
+visits = 0;
+assert.eq(receiver().Value += 3, 12, "property += returns the new value");
+assert.eq(box.Value, 12, "property += writes back");
+assert.eq(visits, 1, "evaluate the receiver once");
+
+var original = items;
+func replaceItems() {
+    items[0] = 100;
+    items = [40];
+    return 3;
+}
+assert.eq(items[key()] -= replaceItems(), 7, "read the old item before evaluating the right side");
+assert.eq(visits, 2, "evaluate the index once");
+assert.eq(original[0], 7, "write back to the original list");
+assert.eq(items[0], 40, "leave the replacement list alone");
+
+var record = {name = "ci"};
+record["name"] += "eto";
+assert.eq(record["name"], "cieto", "Map += supports string concatenation");
+assert.eq(box.Value -= original[0] += 1, 4, "nested updates use the inner result");
+assert.eq([box.Value, original[0]], [4, 8], "both nested updates write back");
+
+func compoundResults(n) {
+    func decrement() { return n -= 1; }
+    var total = 1;
+    return [total += decrement(), total, n];
+}
+assert.eq(compoundResults(5), [5, 5, 4], "local and captured updates return their new values");
+assert.eq(visits += 2, 4, "global += returns the new value");
+
 # Logic Short-circuit
 var safe = true or (1/0);
 assert.ok(safe, "Short-circuit OR prevents division by zero");

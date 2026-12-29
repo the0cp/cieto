@@ -11,24 +11,6 @@
 #include "hashtable.h"
 #include "vm.h"
 
-#include "xxhash.h"
-
-// FNV-1a Hash
-/*
-static uint64_t hashString(const char* key, int len){
-    uint64_t hash = 2166136261u;
-    for(int i = 0; i < len; i++){
-        hash ^= (uint8_t)key[i];
-        hash *= 16777619;
-    }
-    return hash;
-}
-*/
-
-static uint64_t hashString(const char* key, int len, uint64_t seed){
-    return XXH3_64bits_withSeed(key, (size_t)len, seed);
-}
-
 static ObjectString* allocString(VM* vm, ObjectString* buffer, int len, uint64_t hash){
     // An incoming buffer is outside GC accounting until this resize.
     ObjectString* str = (ObjectString*)reallocate(vm, buffer, 0, sizeof(ObjectString) + len + 1);
@@ -46,10 +28,10 @@ static ObjectString* allocString(VM* vm, ObjectString* buffer, int len, uint64_t
 static ObjectString* internString(VM* vm, const char* chars, int len, ObjectString* buffer){
     uint64_t hash = hashString(chars, len, vm->hash_seed);
 
-    ObjectString* interned = tableGetInternedString(vm, &vm->strings, chars, len, hash);
-    if(interned != NULL){
+    const Entry* entry = tableFindString(vm, &vm->strings, chars, len, hash);
+    if(entry != NULL){
         free(buffer);
-        return interned;
+        return AS_STRING(entry->key);
     }
 
     bool copy = buffer == NULL;
@@ -225,6 +207,7 @@ ObjectModule* newModule(VM* vm, ObjectString* name, ObjectString* path, ModuleKi
     ObjectModule* module = (ObjectModule*)reallocate(vm, NULL, 0, sizeof(ObjectModule));
     module->obj.type = OBJECT_MODULE;
     module->obj.isMarked = false;
+    module->vm = vm;
     module->name = name;
     module->path = path;
     module->kind = kind;

@@ -16,29 +16,20 @@ static void hostAdd(CieCall* call, void* userData){
     cie_call_return_number(call, left + right);
 }
 
+static CieStatus run(CieVM* vm){
+    CIE_TRY(cie_vm_register_native(vm, "hostAdd", hostAdd, NULL));
+    return cie_vm_eval(vm, "print(hostAdd(20, 22));", "<native_function>");
+}
+
 int main(void){
     CieVM* vm = cie_vm_create();
-
     if(vm == NULL){
         fprintf(stderr, "Could not create Cieto VM.\n");
         return 1;
     }
 
-    cie_vm_register_native(vm, "hostAdd", hostAdd, NULL);
-
-    CieStatus status = cie_vm_eval(vm,
-        "var result = hostAdd(20, 22);\n"
-        "print(result);\n",
-        "<native_function>"
-    );
-
-    if(status != CIE_STATUS_OK){
-        const char* error = cie_vm_last_error(vm);
-        fprintf(stderr, "%s\n", error != NULL ? error : cie_status_string(status));
-        cie_vm_destroy(vm);
-        return 1;
-    }
-
+    CieStatus status = run(vm);
+    cie_vm_report_error(vm, status);
     cie_vm_destroy(vm);
-    return 0;
+    return status == CIE_STATUS_OK ? 0 : 1;
 }

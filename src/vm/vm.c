@@ -21,7 +21,11 @@
 #define R(n) (frame->base[(n)])
 #define K(n) (frame->closure->func->chunk.constants.values[(n)])
 
+static InterpreterStatus run(VM* vm);
+static bool call(VM* vm, ObjectClosure* closure, int argCnt, Value* initializedTop);
+static bool callValue(VM* vm, Value callee, int argCnt, Value* initializedTop);
 static bool callMethod(VM* vm, Value receiver, Object* method, int argCnt, Value* initializedTop);
+static void closeUpvalues(VM* vm, Value* last);
 
 #ifdef _WIN32
 static int normalizeSystemStatus(int status){
@@ -81,12 +85,13 @@ void vmWriteError(VM* vm, const char* text, size_t length){
         return;
     }
 
+    vm->reportState = DIAG_REPORTING;
     if(vm->errOutput.write == NULL){
         defaultEWrite(text, length, NULL);
-        return;
+    }else{
+        writerW(&vm->errOutput, text, length);
     }
-
-    writerW(&vm->errOutput, text, length);
+    vm->reportState = DIAG_REPORTED;
 }
 
 void vmWriteErrorCString(VM* vm, const char* text){
@@ -100,21 +105,25 @@ void resetStack(VM* vm){
 }
 
 void recover(VM* vm){
+    // A closure saved before the error can outlive the failed call.
+    closeUpvalues(vm, vm->stack);
     resetStack(vm);
     vm->frameCount = 0;
     vm->deferCnt = 0;
     vm->pendingInvokeCnt = 0;
-    vm->openUpvalues = NULL;
     vm->compiler = NULL;
-    vm->globalCnt = 0;
+    // Keep failed modules alive for escaped closures, but never import them as initialized.
+    while(vm->importCount > 0){
+        vm->imports[--vm->importCount]->status = MODULE_ERROR;
+    }
     vm->curGlobal = &vm->globals;
-    vm->globalStack[0] = vm->curGlobal;
     vm->hadRuntimeError = false;
 }
 
 bool initVM(VM* vm, int argc, const char* argv[]){
     resetStack(vm);
     vm->apiResult = NULL_VAL;
+    vm->handles = NULL;
     vm->objects = NULL;
     vm->openUpvalues = NULL;
     vm->frameCount = 0;
@@ -135,9 +144,8 @@ bool initVM(VM* vm, int argc, const char* argv[]){
     initGlobalEnv(&vm->globals);
     initHashTable(&vm->modCache);
 
-    vm->globalCnt = 0;
+    vm->importCount = 0;
     vm->curGlobal = &vm->globals;
-    vm->globalStack[0] = vm->curGlobal;
 
     /*
     vm->bytesAllocated = 0;
@@ -158,11 +166,9 @@ bool initVM(VM* vm, int argc, const char* argv[]){
     vm->errorTarget = NULL;
     vm->errorStatus = VM_OK;
 
-    /*
-     * initVM() is also used directly by the CLI. The embedding API overrides this after initialization.
-    */
-
-    vm->allowProcessExit = true;
+    vm->exitPolicy = EXIT_PROCESS;
+    vm->exitCode = 0;
+    vm->reportState = DIAG_UNREPORTED;
     vm->lastError[0] = '\0';
 
     vm->output.write = defaultOWrite;
@@ -189,7 +195,7 @@ void freeVM(VM* vm){
     freeGlobalEnv(vm, &vm->globals);
     freeHashTable(vm, &vm->modCache);
 
-    vm->globalCnt = 0;
+    vm->importCount = 0;
     vm->curGlobal = NULL;
     vm->openUpvalues = NULL;
     FREE_ARRAY(vm, ObjectClosure*, vm->defers, vm->deferCapacity);
@@ -221,29 +227,47 @@ Value peek(VM* vm, int distance){
     return vm->stackTop[-1 - distance];
 }
 
-static void pushGlobal(VM* vm, GlobalEnv* globals){
-    if(vm->globalCnt >= GLOBAL_STATCK_MAX){
-        runtimeError(vm, "Too many nested imports, globals stack overflow.");
-        return;
+static InterpreterStatus beginImport(
+    VM* vm, ObjectString* spec, const char* requester, ObjectModule** module
+){
+    ImportResult result;
+    InterpreterStatus status = importModule(vm, spec, requester, &result);
+    if(status != VM_OK){
+        return status;
     }
-    vm->globalStack[vm->globalCnt++] = vm->curGlobal;
-    vm->curGlobal = globals;
+
+    if(result.closure != NULL){
+        push(vm, OBJECT_VAL(result.closure));
+        if(!call(vm, result.closure, 0, vm->stackTop)){
+            result.module->status = MODULE_ERROR;
+            return VM_RUNTIME_ERROR;
+        }
+        // Every initializer owns a frame, so call() already checked the depth.
+        vm->imports[vm->importCount++] = result.module;
+        vm->curGlobal = &result.module->members;
+    }
+    *module = result.module;
+    return VM_OK;
 }
 
-static void popGlobal(VM* vm){
-    if(vm->globalCnt <= 0){
-        runtimeError(vm, "Global statck underflow.");
-        return;
+InterpreterStatus vmImport(VM* vm, ObjectString* spec, ObjectModule** result){
+    assert(vm->frameCount == 0 && vm->stackTop == vm->stack);
+    *result = NULL;
+    push(vm, OBJECT_VAL(spec));
+    ObjectModule* module;
+    InterpreterStatus status = beginImport(vm, spec, NULL, &module);
+    if(status == VM_OK && vm->frameCount > 0){
+        status = run(vm);
     }
-    vm->curGlobal = vm->globalStack[--vm->globalCnt];
+    if(status == VM_OK){
+        vm->stackTop = vm->stack;
+        *result = module;
+    }
+    return status;
 }
 
 static bool isValidKey(Value key){
-    if(IS_NUM(key)){
-        double n = AS_NUM(key);
-        return n == (int64_t)n;
-    }
-    return true;
+    return !IS_NUM(key) || isIntegerNumber(AS_NUM(key));
 }
 
 static ObjectUpvalue* captureUpvalue(VM* vm, Value* local){
@@ -1210,32 +1234,19 @@ static InterpreterStatus run(VM* vm){
         int bx = GET_ARG_Bx(instruction);
         ObjectString* spec = AS_STRING(K(bx));
 
-        ImportResult result;
+        ObjectModule* module;
         const char* requester = frame->closure->func->srcName != NULL ? 
             frame->closure->func->srcName->chars : 
             NULL;
 
-        InterpreterStatus importStatus = importModule(vm, spec, requester, &result);
+        InterpreterStatus importStatus = beginImport(vm, spec, requester, &module);
 
         if(importStatus != VM_OK){
             return importStatus;
         }
 
-        R(a) = OBJECT_VAL(result.module);
-
-        if(result.closure != NULL){
-            pushGlobal(vm, &result.module->members);
-            vm->stackTop[0] = OBJECT_VAL(result.closure);
-            vm->stackTop++;
-
-            if(!call(vm, result.closure, 0, vm->stackTop)){
-                popGlobal(vm);
-                result.module->status = MODULE_ERROR;
-                return VM_RUNTIME_ERROR;
-            }
-
-            frame = &vm->frames[vm->frameCount - 1];
-        }
+        R(a) = OBJECT_VAL(module);
+        frame = &vm->frames[vm->frameCount - 1];
     } DISPATCH();
 
     DO_OP_CLOSURE:
@@ -1701,7 +1712,10 @@ static InterpreterStatus run(VM* vm){
         Value* calleeBase = frame->base;
 
         if(frame->closure->func->type == TYPE_MODULE){
-            popGlobal(vm);
+            vm->imports[--vm->importCount]->status = MODULE_LOADED;
+            vm->curGlobal = vm->importCount > 0
+                ? &vm->imports[vm->importCount - 1]->members
+                : &vm->globals;
         }
 
         vm->frameCount--;
@@ -1827,67 +1841,16 @@ static bool callValue(VM* vm, Value callee, int argCnt, Value* initializedTop){
     return false;
 }
 
-InterpreterStatus vmCallValue(
-    VM* vm,
-    Value callee,
-    int argCnt,
-    const Value* args,
-    Value* result
-){
-    if(vm->frameCount != 0){
-        runtimeError(vm, "Cieto VM calls are not reentrant.");
+InterpreterStatus vmCallStack(VM* vm, int argCount){
+    assert(vm->frameCount == 0);
+    assert(vm->stackTop == vm->stack + argCount + 1);
+
+    if(!callValue(vm, vm->stack[0], argCount, vm->stackTop)){
         return VM_RUNTIME_ERROR;
     }
 
-    if(argCnt < 0 || (argCnt > 0 && args == NULL)){
-        runtimeError(vm, "Invalid argument count or null arguments.");
-        return VM_RUNTIME_ERROR;
-    }
-
-    Value* stackBase = vm->stackTop;
-
-    push(vm, callee);
-
-    for(int i = 0; i < argCnt; i++){
-        push(vm, args[i]);
-    }
-
-    if(!callValue(vm, callee, argCnt, vm->stackTop)){
-        recover(vm);
-        return VM_RUNTIME_ERROR;
-    }
-
-    InterpreterStatus status = VM_OK;
-
-    /*
-     * Native C functions complete immediately, so we can return the result directly.
-     * Cieto closures push a new frame onto the stack, and we need to run the VM loop to execute it.
-    */
-
-    if(vm->frameCount > 0){
-        status = run(vm);
-    }
-
-    if(status == VM_RUNTIME_ERROR){
-        recover(vm);
-        return status;
-    }
-
-    if(vm->stackTop <= stackBase){
-        runtimeError(vm, "Stack underflow after Cieto function call.");
-        recover(vm);
-        return VM_RUNTIME_ERROR;
-    }
-
-    Value returnValue = pop(vm);
-    vm->stackTop = stackBase;  
-    // restore stack top to the base before the call
-
-    if(result != NULL){
-        *result = returnValue;
-    }
-
-    return VM_OK;
+    // Native calls and classes without an initializer already left their result.
+    return vm->frameCount == 0 ? VM_OK : run(vm);
 }
 
 void runtimeError(VM* vm, const char* format, ...){
@@ -1895,30 +1858,40 @@ void runtimeError(VM* vm, const char* format, ...){
     va_start(args, format);
     vsnprintf(vm->lastError, sizeof(vm->lastError), format, args);
     va_end(args);
-    vmWriteErrorCString(vm, vm->lastError);
-    vmWriteErrorCString(vm, "\n");
-
-    #ifdef DEBUG_TRACE
-    if(vm->frameCount > 0){
-        CallFrame* frame = &vm->frames[vm->frameCount - 1];
-        size_t instructionOffset = frame->ip - frame->closure->func->chunk.code -1;
-        
-        int line = getLine(&frame->closure->func->chunk, instructionOffset); 
-
-        const char* srcName = frame->closure->func->srcName != NULL 
-                                 ? frame->closure->func->srcName->chars 
-                                 : "<script>";
-        fprintf(stderr, "Runtime error [%s, line %d]\n", srcName, line);
-    }else{
-        fprintf(stderr, "Runtime error [No stack trace available]\n");
+    size_t length = strlen(vm->lastError);
+    vmWriteError(vm, vm->lastError, length);
+    if(length == 0 || vm->lastError[length - 1] != '\n'){
+        vmWriteErrorCString(vm, "\n");
     }
-    #endif
-    
+
+    for(int i = vm->frameCount - 1; i >= 0; i--){
+        const CallFrame* frame = &vm->frames[i];
+        const ObjectFunc* func = frame->closure->func;
+        // Dispatch advances ip before executing the instruction.
+        size_t next = (size_t)(frame->ip - func->chunk.code);
+        if(next == 0 || next > func->chunk.count) continue;
+
+        char location[24];
+        snprintf(location, sizeof(location), ":%d", func->chunk.lines[next - 1]);
+        vmWriteErrorCString(vm, "  at ");
+        vmWriteErrorCString(vm, func->srcName ? func->srcName->chars : "<script>");
+        vmWriteErrorCString(vm, location);
+        if(func->name != NULL){
+            vmWriteErrorCString(vm, " in ");
+            vmWriteErrorCString(vm, func->name->chars);
+        }
+        vmWriteErrorCString(vm, "\n");
+    }
+
     vm->hadRuntimeError = true;
 }
 
 _Noreturn void raiseVMError(VM* vm, InterpreterStatus status, const char* message){
     runtimeError(vm, "%s", message);
+    unwindVM(vm, status);
+}
+
+_Noreturn void unwindVM(VM* vm, InterpreterStatus status){
     vm->errorStatus = status;
 
     if(vm->errorTarget != NULL){

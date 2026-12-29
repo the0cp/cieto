@@ -212,7 +212,7 @@ static bool buildEnv(VM* vm, const char* name, ObjectMap* env, EnvList* list){
 }
 
 static ssize_t readOutput(int fd, ProcBuffer* buf){
-    char chunk[4096];
+    char chunk[8192];
     ssize_t got;
     do{
         got = read(fd, chunk, sizeof(chunk));
@@ -334,33 +334,37 @@ static bool waitInterval(ProcGroup* group, int* waitMs){
     return true;
 }
 
-static _Noreturn void failStart(int report, unsigned char code, const char* message){
-    const char* prefix = report >= 0 ? "process.pipeline: " : "process.run: ";
-    writeChildData(STDERR_FILENO, prefix, strlen(prefix));
+static _Noreturn void failStart(const ProcOpts* opts, int report, unsigned char code, const char* message){
+    // A broken inherited stderr must not kill this child before it reports the failure.
+    signal(SIGPIPE, SIG_IGN);
+    const char* name = procName(opts);
+    writeChildData(STDERR_FILENO, name, strlen(name));
+    writeChildData(STDERR_FILENO, ": ", 2);
     writeChildData(STDERR_FILENO, message, strlen(message));
-    if(report >= 0){
-        writeChildData(report, (const char*)&code, 1);
-    }
+    writeChildData(report, (const char*)&code, 1);
     _exit(code);
 }
 
 // Successful exec closes the report pipe. A program that exits 127 has still started.
 static bool confirmStart(ProcGroup* group, ProcStage* stage, int fd){
-    struct pollfd report = {fd, POLLIN, 0};
     for(;;){
-        int waitMs;
-        if(!waitInterval(group, &waitMs)){
-            return false;
-        }
-        int ready = poll(&report, 1, waitMs);
-        if(ready == 0 && group->run->timedOut){
-            return true;
-        }
-        if(ready == 0 || (ready < 0 && errno == EINTR)){
-            continue;
-        }
-        if(ready < 0){
-            return false;
+        // Without a deadline or deferred signals, read can wait for exec directly.
+        if(group->deadline != 0 || group->previousMask != NULL){
+            int waitMs;
+            if(!waitInterval(group, &waitMs)){
+                return false;
+            }
+            struct pollfd report = {fd, POLLIN, 0};
+            int ready = poll(&report, 1, waitMs);
+            if(ready == 0 && group->run->timedOut){
+                return true;
+            }
+            if(ready == 0 || (ready < 0 && errno == EINTR)){
+                continue;
+            }
+            if(ready < 0){
+                return false;
+            }
         }
 
         unsigned char code;
@@ -572,7 +576,7 @@ static bool startStage(
 
     if((captureOut && !makeProcPipe(out)) ||
        (captureErr && !makeProcPipe(err)) ||
-       (opts->pipeline && !makeProcPipe(report))){
+       !makeProcPipe(report)){
         goto cleanup;
     }
 
@@ -588,29 +592,29 @@ static bool startStage(
         if((errFd >= 0 && !dupFd(errFd, STDERR_FILENO)) ||
            (*input >= 0 && !dupFd(*input, STDIN_FILENO)) ||
            (outFd >= 0 && !dupFd(outFd, STDOUT_FILENO))){
-            failStart(report[1], 126, "failed to redirect process streams\n");
+            failStart(opts, report[1], 126, "failed to redirect process streams\n");
         }
         closeFd(nullFd);
-        if((opts->pipeline || opts->timeoutMs > 0) && setpgid(0, group->pgid) != 0){
-            failStart(report[1], 126, "failed to create process group\n");
+        if(procNeedsGroup(opts) && setpgid(0, group->pgid) != 0){
+            failStart(opts, report[1], 126, "failed to create process group\n");
         }
         if(group->previousMask != NULL && sigprocmask(SIG_SETMASK, group->previousMask, NULL) != 0){
-            failStart(report[1], 126, "failed to restore signal mask\n");
+            failStart(opts, report[1], 126, "failed to restore signal mask\n");
         }
         if(opts->cwd != NULL && chdir(opts->cwd) != 0){
-            failStart(report[1], 127, "failed to enter cwd\n");
+            failStart(opts, report[1], 127, "failed to enter cwd\n");
         }
         if(env != NULL){
             environ = env;
         }
 
         execvp(stage->argv[0], stage->argv);
-        failStart(report[1], 127, "failed to execute process\n");
+        failStart(opts, report[1], 127, "failed to execute process\n");
     }
 
     group->pids[index] = pid;
     group->live++;
-    if(opts->pipeline || opts->timeoutMs > 0){
+    if(procNeedsGroup(opts)){
         if(group->pgid == 0){
             group->pgid = pid;
         }
@@ -628,14 +632,9 @@ static bool startStage(
     out[0] = -1;
     group->fds[2 + (size_t)index].fd = err[0];
     err[0] = -1;
-    if(opts->pipeline){
-        close(report[1]);
-        report[1] = -1;
-        ok = confirmStart(group, stage, report[0]);
-    }else{
-        stage->started = true;
-        ok = true;
-    }
+    close(report[1]);
+    report[1] = -1;
+    ok = confirmStart(group, stage, report[0]);
 
 cleanup:
     error = errno;
@@ -677,9 +676,9 @@ bool runProc(VM* vm, const ProcOpts* opts, ProcRun* run){
     const char* failure = NULL;
     bool cancelled = false;
 
-    // The CLI starts a separate process group. Defer termination until it is reaped.
+    // Defer CLI termination until its separate process group has been reaped.
     // Embedded VMs leave the host's signal policy alone.
-    if(opts->pipeline && vm->allowProcessExit){
+    if(procNeedsGroup(opts) && vm->exitPolicy == EXIT_PROCESS){
         sigset_t mask;
         sigemptyset(&mask);
         sigaddset(&mask, SIGINT);

@@ -977,6 +977,8 @@ import "os";
   
   - *Arguments*: `code` (Number).
 
+  - In [`cie_run_file`](#running-a-script-file), `os.exit(n)` returns `n` to the host. In a VM created with `cie_vm_create()` it raises a runtime error. The code defaults to 0 and must fit a C `int`.
+
 ### process - Child Process Module
 
 The `process` module runs programs directly from argument lists. It can connect programs with OS pipes. Standard output and standard error are captured separately by default.
@@ -1078,6 +1080,14 @@ When a timeout expires, `process.run` terminates the process scope it created, i
 
 All forms return a Map with `code`, `ok`, `timedOut`, `stdout`, and `stderr` fields. On timeout, `timedOut` is `true`, `ok` is `false`, and `code` is `null`; output captured before termination is preserved.
 
+Check `timedOut` first, since the deadline can expire during startup. Otherwise, `started` distinguishes a missing program (`false`) from one that ran and returned 127 (`true`), even when stderr is discarded. On POSIX, interrupting a timed command in the CLI also stops its process group.
+
+#### Limiting captured output
+
+Set `maxCaptureBytes` to an integer from 1 to 2147483647 to keep only the first N bytes of each captured stream. For example, `process.run(argv, {maxCaptureBytes = 65536})` keeps up to 64 KiB each of stdout and stderr.
+
+With this option, `stdoutTruncated` and `stderrTruncated` indicate whether any bytes were dropped. Cieto keeps draining both streams. The cutoff can split a UTF-8 character. See [workflow.cies](../examples/checks/workflow.cies).
+
 #### Connecting programs
 
 `process.pipeline(stages)`, `process.pipeline(stages, opts)` and `process.pipeline(config)`
@@ -1117,6 +1127,8 @@ The result is a Map with four fields.
 | `timedOut` | True when the shared deadline expired. |
 | `stdout` | Captured final output, including bytes collected before a timeout, or `null` for `"inherit"` and `"discard"`. |
 | `stages` | One Map per requested command in input order. Each contains `started`, `code` and `stderr`. |
+
+With `maxCaptureBytes`, the final stdout and each stage's stderr have separate limits. The result adds `stdoutTruncated` and each stage adds `stderrTruncated`. Intermediate stdout passes through in full.
 
 A nonzero exit lets other stages finish. For example, a program that exits with code 127
 has `started = true`. A missing program has `started = false` and `code = 127` even if
@@ -1397,6 +1409,20 @@ cie_vm_call(vm, "functionName", argCount, args, &result);
 cie_vm_destroy(vm);
 ```
 
+### Running a script file
+
+Use `cie_run_file("examples/tour.cies", 0, NULL)` to run a file in a fresh VM. The [retry host](../examples/embedding/retry.c) forwards its arguments to [run.cies](../examples/checks/run.cies).
+
+```c
+#include <cieto.h>
+
+int main(int argc, char** argv){
+    return cie_run_file("examples/checks/run.cies", argc - 1, argv + 1);
+}
+```
+
+`os.argv[0]` is the script path. The call returns 0 on completion, the code from `os.exit` or 2 on a setup, file, compile or runtime error. Errors go to stderr.
+
 ### Evaluating source code
 
 `cie_vm_eval()` compiles and executes a null-terminated Cieto source string:
@@ -1409,6 +1435,8 @@ CieStatus status = cie_vm_eval(vm,
 ```
 
 The source name is used only for diagnostics. It can be a real file path, but it can also be a virtual name such as `"<embedded>"`.
+
+For relative imports, Cieto uses the source name's directory. Passing `NULL` selects `"<embedded>"` and the working directory.
 
 ### Calling Cieto from C
 
@@ -1423,6 +1451,10 @@ CieValue args[] = {
 CieValue result;
 CieStatus status = cie_vm_call(vm, "add", 2, args, &result);
 ```
+
+In C, `CIE_ARGS(cie_num(20), cie_num(22))` can replace `2, args` above. Each argument is evaluated once. Pass `0, NULL` for no arguments. In C++, use the explicit array.
+
+`cie_null()`, `cie_bool(flag)` and `cie_num(n)` construct scalar values. `cie_str(text)` accepts a C string or `NULL` for Cieto `null`. Use `cie_strn(data, length)` for binary strings and `cie_argv(argc, argv)` for one List of strings.
 
 `CieValue` supports `null`, `bool`, `number`, and string values. Cieto does not take ownership of a string argument. `cie_vm_call()` copies its bytes into the VM before executing the function:
 
@@ -1439,7 +1471,37 @@ if(status == CIE_STATUS_OK && result.type == CIE_VALUE_STRING){
 
 For a string result, `data` points to memory owned by the VM, so there is nothing to free. The pointer remains valid until the next `cie_vm_call()` on the same VM begins or the VM is destroyed. Copy the bytes into host-owned storage when they must live longer. Lengths are explicit, so strings may contain embedded null bytes.
 
+Other function calls, module member reads and collection reads from C also end the borrow, including their `_rooted` forms.
+
 Lists, maps, instances, and other object values are not yet part of the public value ABI. Returning one through `cie_vm_call()` produces `CIE_STATUS_UNSUPPORTED_TYPE`.
+
+### Working with modules
+
+Import a built-in module by name or a script by path. This example calls `path.base` in a function returning `CieStatus`.
+
+```c
+CieModule* path;
+CieValue name;
+CIE_TRY(cie_vm_import(vm, "path", &path));
+CIE_TRY(cie_module_call(path, "base", CIE_ARGS(cie_str("src/main.c")), &name));
+```
+
+`cie_module_get` reads a member. `cie_module_call` looks up the current binding on each call. The VM owns the module and shares its cache with scripts. An initializer that fails stays failed in that VM.
+
+### Keeping values across calls
+
+Use `cie_vm_call_rooted`, `cie_module_call_rooted` or `cie_module_get_rooted` to keep the original value in a `CieHandle*`. Pass it back to the same VM with `cie_ref(handle)` or invoke a saved function with `cie_handle_call`. Each rooted operation returns a new handle on success and writes `NULL` on failure. Release each handle once with `cie_handle_release` or destroy the VM.
+
+### Reading Lists and Maps
+
+Given a pipeline result, read `report["stages"][-1]["code"]` in one call.
+
+```c
+CieValue value;
+CieStatus status = cie_get(report, CIE_ARGS(cie_str("stages"), cie_num(-1), cie_str("code")), &value);
+```
+
+`cie_get` returns `CIE_STATUS_NOT_FOUND` for a missing key or index. A stored `null` returns `CIE_STATUS_OK`. Use `cie_size` to count entries and `cie_get_rooted` to keep a child after releasing its parent. See [handles.c](../examples/embedding/handles.c).
 
 ### Registering C functions
 
@@ -1471,6 +1533,8 @@ print(hostAdd(20, 22));
 
 `userData` is borrowed by Cieto. The host must keep it valid for as long as the registered function may be called.
 
+Use `cie_call_*` inside a native callback. Reentering the same VM from a native or error callback returns `CIE_STATUS_RUNTIME_ERROR`.
+
 ### Capturing output and errors
 
 By default, Cieto output goes to standard output, while compile diagnostics and runtime errors go to standard error. A host can redirect both streams:
@@ -1488,6 +1552,8 @@ This is useful for GUI programs, servers, tests, and plugin systems where embedd
 
 Compile diagnostics include the source name and a 1-based line and column. The error callback receives every diagnostic produced during compilation; `cie_vm_last_error()` retains the first diagnostic as the primary error summary.
 
+For runtime errors, the callback receives the script call stack. `cie_vm_last_error()` keeps just the message.
+
 ### Error handling
 
 Most public API functions return a `CieStatus`. When compilation or runtime execution fails, the host can read the last error message:
@@ -1501,6 +1567,8 @@ if(status != CIE_STATUS_OK){
 
 The returned error pointer is owned by the VM. It must not be freed and remains valid until the next API call that updates the VM error state or until the VM is destroyed.
 
+`CIE_TRY(expr)` returns the first failing status from the enclosing function without running cleanup. Call `cie_vm_report_error(vm, status)` before the next operation to print any error the VM hasn't already reported.
+
 ### Host safety
 
 VMs created by `cie_vm_create()` are embedding-oriented. Script code cannot terminate the host process through `os.exit()`; this produces a normal Cieto runtime error instead.
@@ -1512,6 +1580,8 @@ After installing Cieto, external programs can link against `libcieto.a`:
 ```sh
 gcc main.c -I /path/to/cieto/include -L /path/to/cieto/lib -lcieto -lm -o embed_app
 ```
+
+On Unix, add `-pthread` and use `-L/path/to/cieto/lib64` if the library is installed under `lib64`.
 
 For CMake users, see `examples/embedding/external-cmake/`.
 
@@ -1536,6 +1606,19 @@ Dump bytecode:
 cieto --dump path/to/script.cies
 cieto --no-opt --dump path/to/script.cies
 ```
+
+### Checking a script
+
+`--check` compiles each file in its own scope without running it or loading imports. List imported files explicitly.
+
+```sh
+cieto --check examples/checks/run.cies examples/checks/workflow.cies
+cieto --check --json main.cies
+```
+
+A clean check prints nothing. Diagnostics go to stderr by default. `--json` writes one object per diagnostic to stdout with `severity`, `file`, `line`, `column` and `message`. Lines and byte columns start at 1. File errors use 0 for both. Source files cannot contain raw NUL bytes.
+
+Checks continue in input order. Exit codes are 0 for success, 64 for bad usage, 65 for compilation errors and 1 for file or initialization errors. A file error takes precedence over a compilation error.
 
 ## REPL
 

@@ -7,7 +7,7 @@
 
 typedef struct VM VM;
 typedef struct ObjectMap ObjectMap;
-typedef struct ObjectModule ObjectModule;
+typedef struct CieModule ObjectModule;
 typedef struct ObjectString ObjectString;
 
 typedef struct{
@@ -15,6 +15,8 @@ typedef struct{
     ObjectString* storage;
     size_t len;
     size_t capacity;
+    uint32_t limit;  // Zero leaves a buffer unbounded, including Windows command lines.
+    bool truncated;
 }ProcBuffer;
 
 typedef enum{
@@ -30,6 +32,7 @@ typedef struct{
     const char* stdinData;
     size_t stdinLen;
     uint32_t timeoutMs;
+    uint32_t maxCaptureBytes;
     ProcOutputMode stdoutMode;
     ProcOutputMode stderrMode;
 }ProcOpts;
@@ -51,6 +54,10 @@ typedef struct{
 
 static inline const char* procName(const ProcOpts* opts){
     return opts->pipeline ? "process.pipeline" : "process.run";
+}
+
+static inline bool procNeedsGroup(const ProcOpts* opts){
+    return opts->pipeline || opts->timeoutMs > 0;
 }
 
 void freeProcBuffer(ProcBuffer* buf);

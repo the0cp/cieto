@@ -16,13 +16,7 @@ int main(void){
         "<basic>"
     );
 
-    if(status != CIE_STATUS_OK){
-        const char* error = cie_vm_last_error(vm);
-        fprintf(stderr, "%s\n", error != NULL ? error : cie_status_string(status));
-        cie_vm_destroy(vm);
-        return 1;
-    }
-
+    cie_vm_report_error(vm, status);
     cie_vm_destroy(vm);
-    return 0;
+    return status == CIE_STATUS_OK ? 0 : 1;
 }

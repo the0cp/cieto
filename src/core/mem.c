@@ -9,6 +9,9 @@
 #define GC_HEAP_GROW_FACTOR 2
 // #define GC_MIN_THRESHOLD 1024 * 1024 * 10
 
+static void markRoots(VM* vm);
+static void sweep(VM* vm);
+
 static double nowMs(void){
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -186,6 +189,9 @@ void markArray(VM* vm, ValueArray* array){
 
 static void markRoots(VM* vm){
     markValue(vm, vm->apiResult);
+    for(CieHandle* handle = vm->handles; handle != NULL; handle = handle->next){
+        markValue(vm, handle->value);
+    }
 
     for(Value* slot = vm->stack; slot < vm->stackTop; slot++){
         markValue(vm, *slot);
@@ -208,19 +214,7 @@ static void markRoots(VM* vm){
     }
 
     markGlobalEnv(vm, &vm->globals);
-
-    if(vm->curGlobal != NULL && vm->curGlobal != &vm->globals){
-        markGlobalEnv(vm, vm->curGlobal);
-    }
-
-    for(int i = 0; i < vm->globalCnt; i++){
-        GlobalEnv* env = vm->globalStack[i];
-    
-        if(env != NULL && env != &vm->globals && env != vm->curGlobal){
-            markGlobalEnv(vm, env);
-        }
-    }
-
+    // A module lives on the stack while compiling, then in the cache during initialization.
     markTable(vm, &vm->modCache);
 
     if(vm->compiler != NULL){

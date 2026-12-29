@@ -1,0 +1,95 @@
+import "assert.cies";
+import "fs";
+import "json";
+import "os";
+import "path";
+import "process";
+import "time";
+
+var cieto = os.argv[1];
+var script = path.dirname(cieto) / ("check cli " + time.steady() + ".cies");
+var marker = script + ".ran";
+
+func invoke(argv, code) {
+    var result = process.run(argv, {timeout = 5});
+    if (result["code"] != code) print(json.encode(argv) + "\n" + result["stderr"]);
+    assert.eq(result["code"], code, "CLI exit status");
+    return result;
+}
+
+func diagnostic(text, file, line, column) {
+    var item = json.decode(text);
+    assert.eq(item["severity"], "error", "report the error severity");
+    assert.eq(item["file"], file, "preserve the input path");
+    assert.eq(item["line"], line, "diagnostic line");
+    assert.eq(item["column"], column, "diagnostic column");
+    assert.ok(item["message"].len() > 0, "include a diagnostic message");
+}
+
+fs.write(script, "import \"os\"; import \"fs\"; import \"json\";\n"
+               + "fs.write(os.argv[0] + \".ran\", json.encode(os.argv));\n");
+for (var argv : [[cieto, script, "--check", "--json"], [cieto, "run", script, "--check", "--json"]]) {
+    invoke(argv, 0);
+    assert.eq(json.decode(fs.read(marker)), [script, "--check", "--json"], "preserve script arguments");
+    fs.remove(marker);
+}
+
+fs.append(script, "import \"missing-check-dependency.cies\";\n");
+for (var argv : [[cieto, "--check", script], [cieto, "--check", "--json", script],
+                 [cieto, "--no-opt", "--check", script], [cieto, "--check", "--json", "--no-opt", script],
+                 [cieto, "--check", "build.cies", script, script]]) {
+    var result = invoke(argv, 0);
+    assert.ok(result["stdout"] == "" and result["stderr"] == "", "a successful check is silent");
+    assert.ok(!fs.exists(marker), "check without running top-level code or loading imports");
+}
+invoke([cieto, "--check"], 64);
+invoke([cieto, "--check", script, "--json"], 64);
+
+fs.write(script, "var value = ;\nvar x = ;\n");
+var plain = invoke([cieto, "--check", script], 65);
+assert.eq(plain["stdout"], "", "keep plain diagnostics off stdout");
+assert.ok(plain["stderr"].find(script) >= 0, "report the input file on stderr");
+
+var errors = invoke([cieto, "--check", "--json", script], 65);
+assert.eq(errors["stderr"], "", "avoid duplicating JSON diagnostics on stderr");
+var lines = errors["stdout"].split("\n");
+assert.ok(lines.size() == 3 and lines[-1] == "", "emit two newline-delimited diagnostics");
+diagnostic(lines[0], script, 1, 13);
+diagnostic(lines[1], script, 2, 9);
+
+var syntax = "tests/module_cases/syntax_error.cies";
+var batch = invoke([cieto, "--check", "--json", syntax, "build.cies", script], 65);
+var reports = batch["stdout"].split("\n");
+assert.eq(reports.size(), 4, "report errors from every input file in order");
+diagnostic(reports[0], syntax, 1, 15);
+diagnostic(reports[1], script, 1, 13);
+diagnostic(reports[2], script, 2, 9);
+
+fs.write(script, "print(123);\0var broken = ;\n");
+var binary = invoke([cieto, "--check", "--json", script], 1);
+diagnostic(binary["stdout"], script, 0, 0);
+var partial = invoke([cieto, script], 1);
+assert.ok(partial["stdout"] == "" and partial["stderr"].find("NUL") >= 0,
+          "never run a source file truncated at a NUL byte");
+
+fs.remove(script);
+var unreadable = invoke([cieto, "--check", script], 1);
+assert.ok(unreadable["stdout"] == "" and unreadable["stderr"].find(script) >= 0, "report read errors on stderr");
+var missing = invoke([cieto, "--check", "--json", script], 1);
+assert.eq(missing["stderr"], "", "keep file errors in the JSON stream");
+diagnostic(missing["stdout"], script, 0, 0);
+
+var mixed = invoke([cieto, "--check", "--json", syntax, script, syntax], 1);
+var problems = mixed["stdout"].split("\n");
+diagnostic(problems[0], syntax, 1, 15);
+diagnostic(problems[1], script, 0, 0);
+diagnostic(problems[2], syntax, 1, 15);
+
+var broken = "tests/module_cases/broken.cies";
+for (var argv : [[cieto, broken], [cieto, "--no-opt", broken]]) {
+    var trace = invoke(argv, 1);
+    var inner = trace["stderr"].find("process_child_error.cies:1");
+    var outer = trace["stderr"].find("broken.cies:2");
+    assert.eq(trace["stdout"], "", "keep the runtime trace off stdout");
+    assert.ok(inner >= 0 and outer > inner, "trace the failed import back to its caller");
+}

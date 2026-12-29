@@ -1,7 +1,13 @@
 import "math_lib.cies";
 import "assert.cies";
-import "module_cases/main.cies";
 
+func readLocalModule() {
+    import "module_cases/main.cies";
+    return main.value;
+}
+assert.eq(readLocalModule(), 42, "A local import binds the initialized module");
+
+import "module_cases/main.cies";
 assert.eq(main.value, 42, "Nested relative import should resolve from requester directory");
 
 import "module_cases/cache/same_a.cies";

@@ -49,6 +49,7 @@ static void unplugExpr(Compiler* compiler, ExprDesc* expr);
 static void expr2RK(Compiler* compiler, ExprDesc* expr);
 static void freeExpr(Compiler* compiler, ExprDesc* expr);
 static int emitPropertyKey(Compiler* compiler, int constant);
+static void emitUpdate(Compiler* compiler, ExprDesc* expr, TokenType type, bool postfix);
 
 static void handleLiteral(Compiler* compiler, ExprDesc* expr, bool canAssign);
 static void handleGrouping(Compiler* compiler, ExprDesc* expr, bool canAssign);
@@ -1107,13 +1108,13 @@ static void importDecl(Compiler* compiler){
     }
 
     int moduleReg = getFreeReg(compiler);
-    reserveReg(compiler, 1);
     emitABx(compiler, OP_IMPORT, moduleReg, pathConst);
 
     if(compiler->scopeDepth > 0){
         addLocal(compiler, aliasName);
         compiler->locals[compiler->localCnt - 1].depth = compiler->scopeDepth;
     }else{
+        reserveReg(compiler, 1);
         int aliasIndex = globalSlotForToken(compiler, &aliasName);
         if(aliasIndex < 0){
             errorAt(compiler, &compiler->parser.pre, "Failed to add module alias constant.");
@@ -1665,46 +1666,8 @@ static void parsePrecedence(Compiler* compiler, ExprDesc* expr, Precedence prece
             expression(compiler, &valExpr);
             storeVar(compiler, expr, &valExpr);
             *expr = valExpr;
-        }
-        else if(match(compiler, TOKEN_PLUS_EQUAL)){
-            ExprDesc augendExpr = *expr;
-            expr2NextReg(compiler, &augendExpr);
-
-            ExprDesc valExpr;
-            expression(compiler, &valExpr);
-            expr2NextReg(compiler, &valExpr);
-
-            emitABC(
-                compiler, 
-                OP_ADD, 
-                augendExpr.data.loc.index, 
-                augendExpr.data.loc.index, 
-                valExpr.data.loc.index
-            );
-
-            freeExpr(compiler, &valExpr);
-            storeVar(compiler, expr, &augendExpr);
-            *expr = augendExpr;
-        }
-        else if(match(compiler, TOKEN_MINUS_EQUAL)){
-            ExprDesc minuendExpr = *expr;
-            expr2NextReg(compiler, &minuendExpr);
-
-            ExprDesc valExpr;
-            expression(compiler, &valExpr);
-            expr2NextReg(compiler, &valExpr);
-
-            emitABC(
-                compiler, 
-                OP_SUB, 
-                minuendExpr.data.loc.index, 
-                minuendExpr.data.loc.index, 
-                valExpr.data.loc.index
-            );
-
-            freeExpr(compiler, &valExpr);
-            storeVar(compiler, expr, &minuendExpr);
-            *expr = minuendExpr;
+        }else if(match(compiler, TOKEN_PLUS_EQUAL) || match(compiler, TOKEN_MINUS_EQUAL)){
+            emitUpdate(compiler, expr, compiler->parser.pre.type, false);
         }
     }
 }
@@ -1732,20 +1695,28 @@ static void emitUpdate(Compiler* compiler, ExprDesc* expr, TokenType type, bool 
     }
 
     int value = expr->data.loc.index;
-    int one = getFreeReg(compiler);
-    reserveReg(compiler, 1);
-    emitABx(compiler, OP_LOADK, one, makeConstant(compiler, NUM_VAL(1)));
+    ExprDesc right;
+    if(type == TOKEN_PLUS_EQUAL || type == TOKEN_MINUS_EQUAL){
+        expression(compiler, &right);
+    }else{
+        initExpr(&right, EXPR_NUM, 0);
+        right.data.num = 1;
+    }
+    if(right.type != EXPR_LOCAL || !compiler->opts.eliminateMoves){
+        expr2NextReg(compiler, &right);
+    }
 
-    OpCode op = type == TOKEN_PLUS_PLUS ? OP_ADD : OP_SUB;
+    int operand = right.data.loc.index;
+    OpCode op = (type == TOKEN_PLUS_PLUS || type == TOKEN_PLUS_EQUAL) ? OP_ADD : OP_SUB;
     if(postfix && target.type == EXPR_LOCAL && compiler->opts.eliminateMoves){
         // The saved value is the result. Write the new value straight to the local.
-        emitABC(compiler, op, target.data.loc.index, value, one);
+        emitABC(compiler, op, target.data.loc.index, value, operand);
         freeRegs(compiler, 1);
         return;
     }
 
-    int updated = postfix ? one : value;
-    emitABC(compiler, op, updated, value, one);
+    int updated = postfix ? operand : value;
+    emitABC(compiler, op, updated, value, operand);
     if(property || indexed){
         int receiver = target.data.loc.index;
         int write = emitABC(compiler, property ? OP_SET_PROPERTY : OP_SET_INDEX,
@@ -1756,6 +1727,8 @@ static void emitUpdate(Compiler* compiler, ExprDesc* expr, TokenType type, bool 
         emitABC(compiler, OP_MOVE, receiver, value, 0);
         initExpr(expr, EXPR_REG, receiver);
     }else{
+        // Drop RHS temporaries so storeVar can use the result in place.
+        setFreeReg(compiler, updated + 1);
         ExprDesc store;
         initExpr(&store, EXPR_REG, updated);
         storeVar(compiler, &target, &store);
@@ -1964,8 +1937,8 @@ static ObjectFunc* stopCompiler(Compiler* compiler){
     if(!compiler->parser.hadError){
         printf("== Compiled code: %s ==\n", func->name != NULL ? func->name->chars : "<script>");
         dasmChunk(
-            &compiler->func->chunk, 
-            func->name != NULL ? func->name->chars : "<script>"
+            &func->chunk,
+            func->name != NULL ? func->name->chars : "<script>",
             compiler->globals
         );
     }

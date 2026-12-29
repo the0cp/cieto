@@ -1,0 +1,51 @@
+import "fs";
+import "json";
+import "os";
+import "process";
+
+var logPath = os.getenv("CIETO_CHECK_LOG");
+
+func attempt(runner, name) {
+    var result = process.run([runner, name], {
+        stdin = "",
+        timeout = 3,
+        maxCaptureBytes = 65536
+    });
+    var status = {
+        ok = result["ok"],
+        started = result["started"],
+        code = result["code"],
+        timedOut = result["timedOut"],
+        stdoutTruncated = result["stdoutTruncated"],
+        stderrTruncated = result["stderrTruncated"]
+    };
+    # Raw output may be binary or end partway through a UTF-8 character.
+    if (!status["ok"] and logPath != null and logPath != "") {
+        fs.append(logPath, "=== " + name + " ===\nstdout:\n" + result["stdout"]
+                         + "\nstderr:\n" + result["stderr"] + "\n");
+        status["log"] = logPath;
+    }
+    return status;
+}
+
+func run(runner, names) {
+    var checks = [];
+    for (var name : names) {
+        checks.push({name = name, attempts = [attempt(runner, name)]});
+    }
+    return {runner = runner, checks = checks};
+}
+
+func finish(report, retry) {
+    var ok = true;
+    for (var item : report["checks"]) {
+        var attempts = item["attempts"];
+        if (item["name"] == retry and attempts.size() == 1 and !attempts[0]["ok"]) {
+            attempts.push(attempt(report["runner"], item["name"]));
+            retry = null;
+        }
+        if (!attempts[-1]["ok"]) ok = false;
+    }
+    print(json.encode(report));
+    return ok;
+}
