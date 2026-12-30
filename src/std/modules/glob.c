@@ -6,25 +6,10 @@
 #include "vm.h"
 #include "registry.h"
 #include "glob.h"
-
-#ifdef _WIN32
-    #define PATH_SEP '\\'
-    #define PATH_SEP_STR "\\"
-#else
-    #define PATH_SEP '/'
-    #define PATH_SEP_STR "/"
-#endif
+#include "path.h"
 
 static char to_lower(char c){
     return (char)tolower((unsigned char)c);
-}
-
-static bool is_sep(char c){
-#ifdef _WIN32
-    return c == '/' || c == '\\';
-#else
-    return c == '/';
-#endif
 }
 
 static bool match_set(char c, const char* set_st, const char** set_end, bool ignoreCase){
@@ -82,7 +67,7 @@ bool glob_match_string(const char* text, const char* pattern, bool ignoreCase){
         if(p == '*'){
             if(*(pattern + 1) == '*'){
                 const char* next_pat = pattern + 2;
-                if(is_sep(*next_pat))   next_pat++;
+                if(isPathSep(*next_pat))   next_pat++;
                 const char* cur_text = text;
                 while(true){
                     if(glob_match_string(cur_text, next_pat, ignoreCase)) return true;
@@ -93,7 +78,7 @@ bool glob_match_string(const char* text, const char* pattern, bool ignoreCase){
             }else{
                 while(*(pattern + 1) == '*')    pattern++;
                 if(glob_match_string(text, pattern + 1, ignoreCase))    return true;
-                while(*text && !is_sep(*text)){
+                while(*text && !isPathSep(*text)){
                     if(glob_match_string(text + 1, pattern + 1, ignoreCase))    return true;
                     text++;
                 }
@@ -152,8 +137,8 @@ bool glob_match_string(const char* text, const char* pattern, bool ignoreCase){
             }
         }else{
             bool match;
-            if(is_sep(p)){
-                match = is_sep(t);
+            if(isPathSep(p)){
+                match = isPathSep(t);
             }else if(ignoreCase){
                 match = (to_lower(t) == to_lower(p));
             }else{

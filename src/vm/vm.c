@@ -147,13 +147,6 @@ bool initVM(VM* vm, int argc, const char* argv[]){
     vm->importCount = 0;
     vm->curGlobal = &vm->globals;
 
-    /*
-    vm->bytesAllocated = 0;
-    vm->gcThreshold = 1024 * 1024 * 10;   // 10MB
-    vm->nextGC = vm->gcThreshold;
-    vm->gcMode = GC_MODE_AUTO;
-    */
-
     initGC(vm);
 
     vm->compiler = NULL;
@@ -706,7 +699,7 @@ static InterpreterStatus run(VM* vm){
             if(index < 0){
                 index += str->length;
             }
-            if(index < 0 || index >= str->length){
+            if(index < 0 || (size_t)index >= str->length){
                 runtimeError(vm, "String index out of range.");
                 return VM_RUNTIME_ERROR;
             }
@@ -974,7 +967,7 @@ static InterpreterStatus run(VM* vm){
             ObjectString* checkList[2] = {aStr, bStr};
             for(int j = 0; j < 2; j++){
                 ObjectString* str = checkList[j];
-                for(int i = 0; i < str->length; i++){
+                for(size_t i = 0; i < str->length; i++){
                     char c = str->chars[i];
                     bool invalid = false;
                     if(c < 32) invalid = true;
@@ -1479,7 +1472,9 @@ static InterpreterStatus run(VM* vm){
             }
             start = (int)AS_NUM(startVal);
 
+            #ifdef DEBUG_TRACE
             int originalStart = start;
+            #endif
 
             if(start < 0){
                 start += length;
@@ -1508,7 +1503,9 @@ static InterpreterStatus run(VM* vm){
             }
             end = (int)AS_NUM(endVal);
 
+            #ifdef DEBUG_TRACE
             int originalEnd = end;
+            #endif
 
             if(end < 0){
                 end += length;

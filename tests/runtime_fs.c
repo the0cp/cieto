@@ -42,6 +42,11 @@ int main(void){
     (void)remove(missingPath);
 
     failed += expectRuntimeError(
+        "path_join_non_string.cies",
+        "import \"path\"; path.join(1);",
+        "path.join expects string arguments");
+
+    failed += expectRuntimeError(
         "fs_open_missing.cies",
         "import \"fs\";\n"
         "fs.open(\"cieto_runtime_fs_missing_7b6126f0.tmp\", \"r\");\n",

@@ -33,112 +33,57 @@ typedef struct{
     Precedence precedence;  // Precedence of the operator
 }ParseRule;
 
-static void initExpr(ExprDesc* expr, ExprType type, int index);
-static bool isPrimVal(const ExprDesc* expr, Value* val);
-static bool tryFoldUnary(TokenType op, const ExprDesc* expr, ExprDesc* result);
-static bool tryFoldNumBinary(TokenType op, double left, double right, ExprDesc* result);
-static bool tryFoldEq(TokenType op, const ExprDesc* left, const ExprDesc* right, ExprDesc* result);
-static bool cmpJmp(Compiler* compiler, ExprDesc* expr, int* jmp);
-static int emitInstruction(Compiler* compiler, Instruction instruction);
-static CompileOpts defaultCompileOpts(void);
+static void errorAt(Compiler* compiler, Token* token, const char* message);
+static void consume(Compiler* compiler, TokenType type, const char* errMsg);
 static void writeDiag(const Diagnostic* diag, void* userData);
+static bool checkType(Compiler* compiler, TokenType type);
+static bool match(Compiler* compiler, TokenType type);
+static void sync(Compiler* compiler);
 
-static void expr2Reg(Compiler* compiler, ExprDesc* expr, int reg);
-static void expr2NextReg(Compiler* compiler, ExprDesc* expr);
-static void unplugExpr(Compiler* compiler, ExprDesc* expr);
-static void expr2RK(Compiler* compiler, ExprDesc* expr);
+static ObjectFunc* stopCompiler(Compiler* compiler);
+static void beginScope(Compiler* compiler);
+static void block(Compiler* compiler);
+static void decl(Compiler* compiler);
+static void varDecl(Compiler* compiler);
+static void funcDecl(Compiler* compiler);
+static void classDecl(Compiler* compiler);
+static void methodDecl(Compiler* compiler);
+static void importDecl(Compiler* compiler);
+
+static void stmt(Compiler* compiler);
+static void expressionStmt(Compiler* compiler);
+static void ifStmt(Compiler* compiler);
+static void whileStmt(Compiler* compiler);
+static void forStmt(Compiler* compiler);
+static void breakStmt(Compiler* compiler);
+static void continueStmt(Compiler* compiler);
+static void switchStmt(Compiler* compiler);
+static void systemStmt(Compiler* compiler);
+static void deferStmt(Compiler* compiler);
+static void returnStmt(Compiler* compiler);
+
+static inline const ParseRule* getRule(TokenType type);
+static void parsePrecedence(Compiler* compiler, ExprDesc* expr, Precedence precedence);
 static void freeExpr(Compiler* compiler, ExprDesc* expr);
-static int emitPropertyKey(Compiler* compiler, int constant);
 static void emitUpdate(Compiler* compiler, ExprDesc* expr, TokenType type, bool postfix);
+static int emitPropertyKey(Compiler* compiler, int constant);
+static int makeConstant(Compiler* compiler, Value value);
 
-static void handleLiteral(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleGrouping(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handlePrefix(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handlePostfix(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleUnary(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleBinary(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleTernary(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleNum(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleString(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleAnd(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleOr(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleCall(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleImport(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleDot(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleList(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleMap(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleIndex(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleThis(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handlePipe(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleRevPipe(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void freeRegs(Compiler* compiler, int cnt);
+static int parseVar(Compiler* compiler, const char* err);
+static void defineVar(Compiler* compiler, int global);
+static void declLocal(Compiler* compiler);
 static void addLocal(Compiler* compiler, Token name);
 static int resolveLocal(Compiler* compiler, Token* name);
 static int resolveUpvalue(Compiler* compiler, Token* name);
 static int identifierConst(Compiler* compiler);
-static void declLocal(Compiler* compiler);
+static int identifierGlobalSlot(Compiler* compiler);
+static int globalSlotForToken(Compiler* compiler, Token* name);
+
+static int emitJmp(Compiler* compiler);
 static int emitJmpIfFalse(Compiler* compiler, int reg);
-
-ParseRule rules[] = {
-    [TOKEN_LEFT_PAREN]              = {handleGrouping,  handleCall,     PREC_CALL},
-    [TOKEN_RIGHT_PAREN]             = {NULL,            NULL,           PREC_NONE},
-    [TOKEN_LEFT_BRACE]              = {handleMap,       NULL,           PREC_NONE},
-    [TOKEN_RIGHT_BRACE]             = {NULL,            NULL,           PREC_NONE},
-    [TOKEN_LEFT_BRACKET]            = {handleList,      handleIndex,    PREC_CALL},
-    [TOKEN_COMMA]                   = {NULL,            NULL,           PREC_NONE},
-    [TOKEN_SEMICOLON]               = {NULL,            NULL,           PREC_NONE},
-
-    [TOKEN_PLUS]                    = {NULL,            handleBinary,   PREC_TERM},
-    [TOKEN_MINUS]                   = {handleUnary,     handleBinary,   PREC_TERM},
-    [TOKEN_STAR]                    = {NULL,            handleBinary,   PREC_FACTOR},
-    [TOKEN_SLASH]                   = {NULL,            handleBinary,   PREC_FACTOR},
-    [TOKEN_PERCENT]                 = {NULL,            handleBinary,   PREC_FACTOR},
-    [TOKEN_PLUS_EQUAL]              = {NULL,            NULL,           PREC_NONE},
-    [TOKEN_MINUS_EQUAL]             = {NULL,            NULL,           PREC_NONE},
-    [TOKEN_PLUS_PLUS]               = {handlePrefix,    handlePostfix,  PREC_CALL},
-    [TOKEN_MINUS_MINUS]             = {handlePrefix,    handlePostfix,  PREC_CALL},
-    [TOKEN_QUESTION]                = {NULL,            handleTernary,  PREC_TERNARY},
-
-    [TOKEN_NUMBER]                  = {handleNum,       NULL,           PREC_NONE},
-    [TOKEN_IDENTIFIER]              = {handleVar,       NULL,           PREC_NONE},
-
-    [TOKEN_STRING_START]            = {handleString,    NULL,           PREC_NONE},
-    [TOKEN_STRING_END]              = {NULL,            NULL,           PREC_NONE},
-    [TOKEN_INTERPOLATION_START]     = {NULL,            NULL,           PREC_NONE},
-    [TOKEN_INTERPOLATION_END]       = {NULL,            NULL,           PREC_NONE},
-    [TOKEN_INTERPOLATION_CONTENT]   = {NULL,            NULL,           PREC_NONE},
-
-    [TOKEN_NULL]                    = {handleLiteral,   NULL,           PREC_NONE},
-    [TOKEN_TRUE]                    = {handleLiteral,   NULL,           PREC_NONE},
-    [TOKEN_FALSE]                   = {handleLiteral,   NULL,           PREC_NONE},
-
-    [TOKEN_NOT]                     = {handleUnary,     NULL,           PREC_UNARY},
-    [TOKEN_NOT_EQUAL]               = {NULL,            handleBinary,   PREC_EQUALITY},
-    [TOKEN_EQUAL]                   = {NULL,            handleBinary,   PREC_EQUALITY},
-    [TOKEN_GREATER]                 = {NULL,            handleBinary,   PREC_COMPARISON},
-    [TOKEN_LESS]                    = {NULL,            handleBinary,   PREC_COMPARISON},
-    [TOKEN_GREATER_EQUAL]           = {NULL,            handleBinary,   PREC_COMPARISON},
-    [TOKEN_LESS_EQUAL]              = {NULL,            handleBinary,   PREC_COMPARISON},
-
-    [TOKEN_AND]                     = {NULL,            handleAnd,      PREC_AND},
-    [TOKEN_OR]                      = {NULL,            handleOr,       PREC_OR},
-
-    [TOKEN_IMPORT]                  = {handleImport,    NULL,           PREC_NONE},
-    [TOKEN_DOT]                     = {NULL,            handleDot,      PREC_CALL},
-
-    [TOKEN_THIS]                    = {handleThis,      NULL,           PREC_NONE},  
-
-    [TOKEN_PIPE]                    = {NULL,            handlePipe,     PREC_PIPE},
-    [TOKEN_REV_PIPE]                = {NULL,            handleRevPipe,  PREC_PIPE},
-    [TOKEN_FUNC]                    = {funcExpr,        NULL,           PREC_NONE},
-
-    [TOKEN_EOF]                     = {NULL,            NULL,           PREC_NONE},
-};
-
-static inline ParseRule* getRule(TokenType type){return &rules[type];}
-static void parsePrecedence(Compiler* compiler, ExprDesc* expr, Precedence precedence);
-static int parseVar(Compiler* compiler, const char* err);
+static void patchJump(Compiler* compiler, int offset);
+static void emitLoop(Compiler* compiler, int loopStart);
+static void emitClosure(Compiler* compiler, int destReg, int constIndex, Compiler* funcCompiler);
 
 static Token scanToken(Compiler* compiler){
     while(true){
@@ -171,12 +116,7 @@ static TokenType peekType(Compiler* compiler){
 }
 
 static void initExpr(ExprDesc* expr, ExprType type, int index){
-    memset(expr, 0, sizeof(ExprDesc));
-    expr->type = type;
-    expr->data.loc.index = index;
-    expr->data.loc.aux = 0;
-    expr->tJmp = -1;
-    expr->fJmp = -1;
+    *expr = (ExprDesc){.type = type, .data.loc.index = index};
 }
 
 static bool isPrimVal(const ExprDesc* expr, Value* val){
@@ -1052,7 +992,6 @@ static void methodDecl(Compiler* compiler){
     }else if((classIndex = resolveUpvalue(compiler, &className)) != -1){
         emitABC(compiler, OP_GET_UPVAL, classReg, classIndex, 0);
     }else{
-        Value nameValue = OBJECT_VAL(copyString(compiler->vm, className.head, className.len));
         classIndex = globalSlotForToken(compiler, &className);
         emitABx(compiler, OP_GET_GLOBAL, classReg, classIndex);
     }
@@ -2017,7 +1956,7 @@ static void handleUnary(Compiler* compiler, ExprDesc* expr, bool canAssign){
 
 static void handleBinary(Compiler* compiler, ExprDesc* expr, bool canAssign){
     TokenType type = compiler->parser.pre.type;
-    ParseRule* rule = getRule(type);
+    const ParseRule* rule = getRule(type);
 
     switch(expr->type){
         case EXPR_NULL:
@@ -2542,6 +2481,66 @@ static void handleThis(Compiler* compiler, ExprDesc* expr, bool canAssign){
         return;
     }
     initExpr(expr, EXPR_REG, 0);  // 'this' is always at register 0
+}
+
+static const ParseRule rules[] = {
+    [TOKEN_LEFT_PAREN]              = {handleGrouping,  handleCall,     PREC_CALL},
+    [TOKEN_RIGHT_PAREN]             = {NULL,            NULL,           PREC_NONE},
+    [TOKEN_LEFT_BRACE]              = {handleMap,       NULL,           PREC_NONE},
+    [TOKEN_RIGHT_BRACE]             = {NULL,            NULL,           PREC_NONE},
+    [TOKEN_LEFT_BRACKET]            = {handleList,      handleIndex,    PREC_CALL},
+    [TOKEN_COMMA]                   = {NULL,            NULL,           PREC_NONE},
+    [TOKEN_SEMICOLON]               = {NULL,            NULL,           PREC_NONE},
+
+    [TOKEN_PLUS]                    = {NULL,            handleBinary,   PREC_TERM},
+    [TOKEN_MINUS]                   = {handleUnary,     handleBinary,   PREC_TERM},
+    [TOKEN_STAR]                    = {NULL,            handleBinary,   PREC_FACTOR},
+    [TOKEN_SLASH]                   = {NULL,            handleBinary,   PREC_FACTOR},
+    [TOKEN_PERCENT]                 = {NULL,            handleBinary,   PREC_FACTOR},
+    [TOKEN_PLUS_EQUAL]              = {NULL,            NULL,           PREC_NONE},
+    [TOKEN_MINUS_EQUAL]             = {NULL,            NULL,           PREC_NONE},
+    [TOKEN_PLUS_PLUS]               = {handlePrefix,    handlePostfix,  PREC_CALL},
+    [TOKEN_MINUS_MINUS]             = {handlePrefix,    handlePostfix,  PREC_CALL},
+    [TOKEN_QUESTION]                = {NULL,            handleTernary,  PREC_TERNARY},
+
+    [TOKEN_NUMBER]                  = {handleNum,       NULL,           PREC_NONE},
+    [TOKEN_IDENTIFIER]              = {handleVar,       NULL,           PREC_NONE},
+
+    [TOKEN_STRING_START]            = {handleString,    NULL,           PREC_NONE},
+    [TOKEN_STRING_END]              = {NULL,            NULL,           PREC_NONE},
+    [TOKEN_INTERPOLATION_START]     = {NULL,            NULL,           PREC_NONE},
+    [TOKEN_INTERPOLATION_END]       = {NULL,            NULL,           PREC_NONE},
+    [TOKEN_INTERPOLATION_CONTENT]   = {NULL,            NULL,           PREC_NONE},
+
+    [TOKEN_NULL]                    = {handleLiteral,   NULL,           PREC_NONE},
+    [TOKEN_TRUE]                    = {handleLiteral,   NULL,           PREC_NONE},
+    [TOKEN_FALSE]                   = {handleLiteral,   NULL,           PREC_NONE},
+
+    [TOKEN_NOT]                     = {handleUnary,     NULL,           PREC_UNARY},
+    [TOKEN_NOT_EQUAL]               = {NULL,            handleBinary,   PREC_EQUALITY},
+    [TOKEN_EQUAL]                   = {NULL,            handleBinary,   PREC_EQUALITY},
+    [TOKEN_GREATER]                 = {NULL,            handleBinary,   PREC_COMPARISON},
+    [TOKEN_LESS]                    = {NULL,            handleBinary,   PREC_COMPARISON},
+    [TOKEN_GREATER_EQUAL]           = {NULL,            handleBinary,   PREC_COMPARISON},
+    [TOKEN_LESS_EQUAL]              = {NULL,            handleBinary,   PREC_COMPARISON},
+
+    [TOKEN_AND]                     = {NULL,            handleAnd,      PREC_AND},
+    [TOKEN_OR]                      = {NULL,            handleOr,       PREC_OR},
+
+    [TOKEN_IMPORT]                  = {handleImport,    NULL,           PREC_NONE},
+    [TOKEN_DOT]                     = {NULL,            handleDot,      PREC_CALL},
+
+    [TOKEN_THIS]                    = {handleThis,      NULL,           PREC_NONE},
+
+    [TOKEN_PIPE]                    = {NULL,            handlePipe,     PREC_PIPE},
+    [TOKEN_REV_PIPE]                = {NULL,            handleRevPipe,  PREC_PIPE},
+    [TOKEN_FUNC]                    = {funcExpr,        NULL,           PREC_NONE},
+
+    [TOKEN_EOF]                     = {NULL,            NULL,           PREC_NONE},
+};
+
+static inline const ParseRule* getRule(TokenType type){
+    return &rules[type];
 }
 
 static void consume(Compiler* compiler, TokenType type, const char* errMsg){

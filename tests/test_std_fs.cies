@@ -55,6 +55,7 @@ handle.close();
 var absPath = path.abs(fname);
 assert.ok(path.isAbs(absPath), "Path absolute check");
 assert.eq(path.ext(fname), ".tmp", "Path extension extraction");
+assert.eq(path.join("a/", "b", "c"), "a/b" + path.sep() + "c", "Join keeps existing separators");
 
 # Glob Module
 var search = glob.Glob();
@@ -100,6 +101,7 @@ fs.remove(moved);
 fs.write(fname, "");
 fs.copy(fname, copy);
 assert.eq(fs.stat(copy)["size"], 0, "Copy creates an empty file");
+assert.eq(fs.read(copy), "", "Reading an empty file returns an empty string");
 fs.remove(copy);
 
 # Cleanup

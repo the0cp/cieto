@@ -60,6 +60,16 @@ static inline bool procNeedsGroup(const ProcOpts* opts){
     return opts->pipeline || opts->timeoutMs > 0;
 }
 
+typedef struct{
+    char** items;
+    size_t count;
+}ProcEnv;
+
+bool initProcEnv(ProcEnv* list, size_t inherited, const ObjectMap* env);
+bool inheritProcEnv(ProcEnv* list, const ObjectMap* env, const char* item);
+bool appendProcOverrides(ProcEnv* list, const ObjectMap* env);
+void freeProcEnv(ProcEnv* list);
+
 void freeProcBuffer(ProcBuffer* buf);
 bool appendProcBuffer(ProcBuffer* buf, const char* data, size_t len);
 bool appendProcChar(ProcBuffer* buf, char ch);

@@ -24,11 +24,6 @@
 
 extern char** environ;
 
-typedef struct{
-    char** items;
-    size_t count;
-}EnvList;
-
 static void writeChildData(int fd, const char* text, size_t len){
     while(len > 0){
         ssize_t wrote = write(fd, text, len);
@@ -114,101 +109,24 @@ static bool dupFd(int oldFd, int newFd){
     return result >= 0;
 }
 
-static void envListFree(EnvList* list){
-    for(size_t i = 0; i < list->count; i++){
-        free(list->items[i]);
-    }
-    free(list->items);
-}
-
-static bool envEntryEq(const char* entry, ObjectString* key){
-    const char* equal = strchr(entry, '=');
-    size_t len = equal != NULL ? (size_t)(equal - entry) : strlen(entry);
-    return len == key->length && memcmp(entry, key->chars, len) == 0;
-}
-
-static bool envHasKey(ObjectMap* env, const char* entry){
-    for(int i = 0; i < env->table.capacity; i++){
-        Entry* item = &env->table.entries[i];
-        if(!IS_EMPTY(item->key) && envEntryEq(entry, AS_STRING(item->key))){
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool appendEnv(EnvList* list, ObjectString* key, ObjectString* value){
-    if(key->length > SIZE_MAX - value->length - 2){
-        return false;
-    }
-
-    size_t len = key->length + value->length + 1;
-    char* entry = (char*)malloc(len + 1);
-    if(entry == NULL){
-        return false;
-    }
-
-    memcpy(entry, key->chars, key->length);
-    entry[key->length] = '=';
-    memcpy(entry + key->length + 1, value->chars, value->length);
-    entry[len] = '\0';
-    list->items[list->count++] = entry;
-    return true;
-}
-
-static bool buildEnv(VM* vm, const char* name, ObjectMap* env, EnvList* list){
-    list->items = NULL;
-    list->count = 0;
+static bool buildEnv(VM* vm, const char* name, ObjectMap* env, ProcEnv* list){
     if(env == NULL || env->table.count == 0){
         return true;
     }
 
     size_t inherited = 0;
-    while(environ[inherited] != NULL){
-        inherited++;
-    }
-
-    if(inherited > SIZE_MAX - (size_t)env->table.count - 1){
-        runtimeError(vm, "%s environment is too large.\n", name);
-        return false;
-    }
-
-    list->items = (char**)calloc(
-        inherited + (size_t)env->table.count + 1,
-        sizeof(char*)
-    );
-    if(list->items == NULL){
-        runtimeError(vm, "%s could not allocate the environment.\n", name);
-        return false;
-    }
-
+    while(environ[inherited] != NULL) inherited++;
+    if(!initProcEnv(list, inherited, env)) goto failed;
     for(size_t i = 0; i < inherited; i++){
-        if(envHasKey(env, environ[i])){
-            continue;
-        }
-
-        char* copy = strdup(environ[i]);
-        if(copy == NULL){
-            envListFree(list);
-            runtimeError(vm, "%s could not allocate the environment.\n", name);
-            return false;
-        }
-        list->items[list->count++] = copy;
+        if(!inheritProcEnv(list, env, environ[i])) goto failed;
     }
-
-    for(int i = 0; i < env->table.capacity; i++){
-        Entry* entry = &env->table.entries[i];
-        if(IS_EMPTY(entry->key)){
-            continue;
-        }
-        if(!appendEnv(list, AS_STRING(entry->key), AS_STRING(entry->value))){
-            envListFree(list);
-            runtimeError(vm, "%s could not allocate the environment.\n", name);
-            return false;
-        }
-    }
-
+    if(!appendProcOverrides(list, env)) goto failed;
     return true;
+
+failed:
+    freeProcEnv(list);
+    runtimeError(vm, "%s could not allocate the environment.\n", name);
+    return false;
 }
 
 static ssize_t readOutput(int fd, ProcBuffer* buf){
@@ -649,7 +567,7 @@ cleanup:
 }
 
 bool runProc(VM* vm, const ProcOpts* opts, ProcRun* run){
-    EnvList env = {0};
+    ProcEnv env = {0};
     if(!buildEnv(vm, procName(opts), opts->env, &env)){
         return false;
     }
@@ -661,7 +579,7 @@ bool runProc(VM* vm, const ProcOpts* opts, ProcRun* run){
     if(group.fds == NULL || group.pids == NULL){
         free(group.fds);
         free(group.pids);
-        envListFree(&env);
+        freeProcEnv(&env);
         runtimeError(vm, "%s could not allocate process state.\n", procName(opts));
         return false;
     }
@@ -753,7 +671,7 @@ cleanup:
     }
     free(group.fds);
     free(group.pids);
-    envListFree(&env);
+    freeProcEnv(&env);
     if(group.previousMask != NULL){
         pthread_sigmask(SIG_SETMASK, &previous, NULL);
     }

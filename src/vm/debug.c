@@ -8,7 +8,6 @@
 #include "object.h"
 
 #define CLR_RESET   "\033[0m"
-#define CLR_BOLD    "\033[1m"
 #define CLR_GRAY    "\033[90m"
 #define CLR_RED     "\033[31m"
 #define CLR_GREEN   "\033[32m"
@@ -166,19 +165,6 @@ static void dasmABC(const char* name, Instruction instruction){
     );
 }
 
-static void dasmABx(const char* name, Instruction instruction){
-    int a = GET_ARG_A(instruction);
-    int bx = GET_ARG_Bx(instruction);
-    printf(
-        CLR_CYAN "%-16s" CLR_GRAY " | " \
-        CLR_MAGENTA "%-5s" CLR_GRAY " | " \
-        CLR_YELLOW "%4d" CLR_GRAY " | " \
-        CLR_YELLOW "%5d" CLR_GRAY " | " \
-        CLR_GRAY "%5s" CLR_GRAY " | " \
-        CLR_RESET, name, "iABx", a, bx, "-"
-    );
-}
-
 static void dasmAsBx(const char* name, Instruction instruction){
     int a = GET_ARG_A(instruction);
     int sbx = GET_ARG_sBx(instruction);
@@ -244,23 +230,6 @@ static void dasmGlobal(const char* name, GlobalEnv* globals, Instruction instruc
     }
 }
 
-static void dasmField(const char* name, const Chunk* chunk, Instruction instruction){
-    int a = GET_ARG_A(instruction);
-    int b = GET_ARG_B(instruction);
-    int c = GET_ARG_C(instruction);
-    Value constant = chunk->constants.values[c];
-    printf(
-        CLR_CYAN "%-16s" CLR_GRAY " | " \
-        CLR_MAGENTA "%-5s" CLR_GRAY " | " \
-        CLR_YELLOW "%4d" CLR_GRAY " | " \
-        CLR_YELLOW "%5d" CLR_GRAY " | " \
-        CLR_YELLOW "%5d" CLR_GRAY " | " \
-        CLR_GRAY "'", name, "iABC", a, b, c
-    );
-    valueWrite(constant, &debugWriter);
-    printf(CLR_RESET);
-}
-
 void dasmInstruction(Chunk* chunk, int offset, GlobalEnv* globals){
     printf("offset: %04d ", offset);
     int line = chunk->lines[offset];
@@ -274,7 +243,7 @@ void dasmInstruction(Chunk* chunk, int offset, GlobalEnv* globals){
     Instruction instruction = chunk->code[offset];
     OpCode op = GET_OPCODE(instruction);
 
-    int opCnt = sizeof(opNames) / sizeof(opNames[0]);
+    size_t opCnt = sizeof(opNames) / sizeof(opNames[0]);
     const char* opName = (op < opCnt) ? opNames[op] : "UNKNOWN";
 
     switch(op){

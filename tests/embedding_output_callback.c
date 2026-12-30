@@ -1,7 +1,4 @@
-#include <stdio.h>
-#include <string.h>
-
-#include <cieto.h>
+#include "embedding_test.h"
 
 typedef struct Buffer{
     char data[1024];
@@ -45,16 +42,8 @@ static int runTest(CieVM* vm){
         "print([1, true, null]);\n",
         "<output_test>"
     );
-
-    if(status != CIE_STATUS_OK){
-        fprintf(stderr, "Unexpected eval failure: %s\n", cie_status_string(status));
-        return 1;
-    }
-
-    if(strcmp(out.data, "hello\n42\n[1, true, null]\n") != 0){
-        fprintf(stderr, "Unexpected captured output: [%s]\n", out.data);
-        return 1;
-    }
+    CHECK_STATUS(status, CIE_STATUS_OK);
+    CHECK(strcmp(out.data, "hello\n42\n[1, true, null]\n") == 0);
 
     status = cie_vm_eval(vm,
         "func divide(n) {\n"
@@ -64,97 +53,56 @@ static int runTest(CieVM* vm){
         "outer();\n",
         "nested.cies"
     );
-
-    if(status != CIE_STATUS_RUNTIME_ERROR){
-        fprintf(stderr, "Expected runtime error, got %s.\n", cie_status_string(status));
-        return 1;
-    }
-
-    const char* summary = cie_vm_last_error(vm);
-    if(err.reentry != CIE_STATUS_RUNTIME_ERROR ||
-       !summary || !strstr(summary, "Division by zero") || strstr(summary, "nested.cies") ||
-       !strstr(err.data, "Division by zero\n"
-                         "  at nested.cies:2 in divide\n"
-                         "  at nested.cies:4 in outer\n"
-                         "  at nested.cies:5\n")){
-        fprintf(stderr, "Unexpected captured error: [%s]\n", err.data);
-        return 1;
-    }
+    CHECK_STATUS(status, CIE_STATUS_RUNTIME_ERROR);
+    CHECK_STATUS(err.reentry, CIE_STATUS_RUNTIME_ERROR);
+    CHECK(errorContains(vm, "Division by zero"));
+    CHECK(!errorContains(vm, "nested.cies"));
+    CHECK(strstr(err.data, "Division by zero\n"
+                           "  at nested.cies:2 in divide\n"
+                           "  at nested.cies:4 in outer\n"
+                           "  at nested.cies:5\n"));
     size_t emitted = err.length;
     cie_vm_report_error(vm, status);
-    if(err.length != emitted){
-        fprintf(stderr, "The host repeated a runtime diagnostic.\n");
-        return 1;
-    }
+    CHECK(err.length == emitted);
 
     err.length = 0;
     err.data[0] = '\0';
     status = cie_vm_eval(vm, "var value = ;\n", "<compile_error>");
-
-    if(status != CIE_STATUS_COMPILE_ERROR){
-        fprintf(stderr, "Expected compile error, got %s.\n", cie_status_string(status));
-        return 1;
-    }
-
-    const char* lastError = cie_vm_last_error(vm);
-    if(strstr(err.data, "<compile_error>, line 1:13") == NULL ||
-       lastError == NULL || strstr(lastError, "Expect expression") == NULL){
-        fprintf(stderr, "Unexpected compile diagnostic: [%s]\n", err.data);
-        return 1;
-    }
-
-    printf("Captured output: %s", out.data);
-    printf("Captured error: %s", err.data);
-
+    CHECK_STATUS(status, CIE_STATUS_COMPILE_ERROR);
+    CHECK(strstr(err.data, "<compile_error>, line 1:13"));
+    CHECK(errorContains(vm, "Expect expression"));
     emitted = err.length;
     cie_vm_report_error(vm, status);
-    if(err.length != emitted){
-        fprintf(stderr, "The host repeated a compiler diagnostic.\n");
-        return 1;
-    }
+    CHECK(err.length == emitted);
 
     out.length = err.length = 0;
     status = runSequence(vm);
-    if(status != CIE_STATUS_RUNTIME_ERROR || strcmp(out.data, "1\n") != 0 || err.length != 0){
-        fprintf(stderr, "Expected one evaluation and a stop at the first API error.\n");
-        return 1;
-    }
+    CHECK_STATUS(status, CIE_STATUS_RUNTIME_ERROR);
+    CHECK(strcmp(out.data, "1\n") == 0);
+    CHECK(err.length == 0);
     cie_vm_report_error(vm, status);
     cie_vm_report_error(vm, status);
-    summary = cie_vm_last_error(vm);
-    if(err.reentry != CIE_STATUS_RUNTIME_ERROR || !summary || !strstr(summary, "missing") ||
-       strcmp(err.data, "Global function 'missing' is not defined.\n") != 0){
-        fprintf(stderr, "Reentry should preserve the original host diagnostic, got [%s].\n", err.data);
-        return 1;
-    }
+    CHECK_STATUS(err.reentry, CIE_STATUS_RUNTIME_ERROR);
+    CHECK(errorContains(vm, "missing"));
+    CHECK(strcmp(err.data, "Global function 'missing' is not defined.\n") == 0);
 
     err.length = 0;
     status = cie_vm_eval(vm, NULL, NULL);
     cie_vm_report_error(vm, status);
-    if(status != CIE_STATUS_INVALID_ARGUMENT || err.length == 0 || strstr(err.data, "missing") != NULL){
-        fprintf(stderr, "Reporting an invalid argument reused a previous error.\n");
-        return 1;
-    }
+    CHECK_STATUS(status, CIE_STATUS_INVALID_ARGUMENT);
+    CHECK(err.length > 0);
+    CHECK(strstr(err.data, "missing") == NULL);
+
     emitted = err.length;
     status = cie_vm_eval(vm, "print(3);", NULL);
     cie_vm_report_error(vm, status);
-    if(status != CIE_STATUS_OK || err.length != emitted || cie_vm_last_error(vm) != NULL ||
-       strcmp(out.data, "1\n3\n") != 0){
-        fprintf(stderr, "A previous failure affected the next host operation.\n");
-        return 1;
-    }
+    CHECK_STATUS(status, CIE_STATUS_OK);
+    CHECK(err.length == emitted);
+    CHECK(cie_vm_last_error(vm) == NULL);
+    CHECK(strcmp(out.data, "1\n3\n") == 0);
     return 0;
 }
 
 int main(void){
-    CieVM* vm = cie_vm_create();
-
-    if(vm == NULL){
-        fprintf(stderr, "Could not create Cieto VM.\n");
-        return 1;
-    }
-
-    int exitCode = runTest(vm);
-    cie_vm_destroy(vm);
-    return exitCode;
+    return runWithVM(runTest);
 }

@@ -74,7 +74,6 @@ typedef enum{
     EXPR_GLOBAL,
     EXPR_INDEX,
     EXPR_PROP,
-    EXPR_JMP,
     EXPR_TBD,   // relocatable instruction result
     EXPR_REG,
     EXPR_CALL,
@@ -89,8 +88,6 @@ typedef struct{
         }loc;
         double num;
     }data;
-    int tJmp;
-    int fJmp;
 }ExprDesc;
 
 ObjectFunc* compile(VM* vm, const char* code, const char* srcName);
@@ -103,82 +100,5 @@ ObjectFunc* compileWithDiag(
     const DiagSink* diag
 );
 void markCompilerRoots(VM* vm);
-static ObjectFunc* stopCompiler(Compiler* compiler);
-static int emitJmp(Compiler* compiler);
-static void patchJump(Compiler* compiler, int offset);
-static void emitLoop(Compiler* compiler, int loopStart);
-static void emitClosure(Compiler* compiler, int destReg, int constIndex, Compiler* funcCompiler);
-static void consume(Compiler* compiler, TokenType type, const char* errMsg);
-static void errorAt(Compiler* compiler, Token* token, const char* message);
-
-static int globalSlotForToken(Compiler* compiler, Token* name);
-static int identifierGlobalSlot(Compiler* compiler);
-
-static void handleNum(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static int makeConstant(Compiler* compiler, Value value);
-static void handleVar(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void handleGrouping(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void handleUnary(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleBinary(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void handleLiteral(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void handleString(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void handleAnd(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleOr(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static int argList(Compiler* compiler, ExprDesc* func);
-static void handleCall(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void handleImport(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleDot(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void handleList(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleIndex(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleMap(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void handleThis(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void handlePipe(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void handleRevPipe(Compiler* compiler, ExprDesc* expr, bool canAssign);
-
-static void advance(Compiler* compiler);
-
-static void expression(Compiler* compiler, ExprDesc* expr);
-
-static void decl(Compiler* compiler);
-static void varDecl(Compiler* compiler);
-static void defineVar(Compiler* compiler, int global);
-static void funcDecl(Compiler* compiler);
-static void funcExpr(Compiler* compiler, ExprDesc* expr, bool canAssign);
-static void classDecl(Compiler* compiler);
-static void methodDecl(Compiler* compiler);
-static void importDecl(Compiler* compiler);
-
-static void beginScope(Compiler* compiler);
-static void block(Compiler* compiler);
-static void endScope(Compiler* compiler);
-
-static void stmt(Compiler* compiler);
-
-static void expressionStmt(Compiler* compiler);
-
-static bool checkType(Compiler* compiler, TokenType type);
-static bool match(Compiler* compiler, TokenType type);
-static void sync(Compiler* compiler);
-
-static void ifStmt(Compiler* compiler);
-
-static void whileStmt(Compiler* compiler);
-static void forStmt(Compiler* compiler);
-static void breakStmt(Compiler* compiler);
-static void continueStmt(Compiler* compiler);
-static void switchStmt(Compiler* compiler);
-static void systemStmt(Compiler* compiler);
-static void deferStmt(Compiler* compiler);
-static void returnStmt(Compiler* compiler);
 
 #endif // CIETO_COMPILER_H

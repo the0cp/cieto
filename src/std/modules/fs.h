@@ -3,13 +3,6 @@
 
 #include "vm.h"
 
-typedef struct GlobConfig{
-    const char* pattern;
-    bool ignoreCase;
-    Value excludeVal;
-    bool recursive;
-}GlobConfig;
-
 void initFsModule(VM* vm, ObjectModule* module);
 
 Value file_read(VM* vm, int argCount, Value* args);

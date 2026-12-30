@@ -86,6 +86,64 @@ static bool hasNullByte(ObjectString* str){
     return memchr(str->chars, '\0', str->length) != NULL;
 }
 
+void freeProcEnv(ProcEnv* list){
+    for(size_t i = 0; i < list->count; i++){
+        free(list->items[i]);
+    }
+    free(list->items);
+}
+
+bool initProcEnv(ProcEnv* list, size_t inherited, const ObjectMap* env){
+    size_t count = (size_t)env->table.count;
+    if(inherited > SIZE_MAX - count - 1){
+        return false;
+    }
+    // POSIX passes this vector directly to exec, including the trailing NULL.
+    list->items = calloc(inherited + count + 1, sizeof(char*));
+    list->count = 0;
+    return list->items != NULL;
+}
+
+bool inheritProcEnv(ProcEnv* list, const ObjectMap* env, const char* item){
+    const char* equal = strchr(item, '=');
+    size_t len = equal ? (size_t)(equal - item) : strlen(item);
+    for(int i = 0; i < env->table.capacity; i++){
+        Value key = env->table.entries[i].key;
+        if(IS_EMPTY(key) || AS_STRING(key)->length != len){
+            continue;
+        }
+#ifdef _WIN32
+        if(_strnicmp(item, AS_CSTRING(key), len) == 0) return true;
+#else
+        if(memcmp(item, AS_CSTRING(key), len) == 0) return true;
+#endif
+    }
+
+    char* copy = strdup(item);
+    if(copy == NULL) return false;
+    list->items[list->count++] = copy;
+    return true;
+}
+
+bool appendProcOverrides(ProcEnv* list, const ObjectMap* env){
+    for(int i = 0; i < env->table.capacity; i++){
+        const Entry* entry = &env->table.entries[i];
+        if(IS_EMPTY(entry->key)) continue;
+
+        const ObjectString* key = AS_STRING(entry->key);
+        const ObjectString* value = AS_STRING(entry->value);
+        if(key->length > SIZE_MAX - value->length - 2) return false;
+        char* item = malloc(key->length + value->length + 2);
+        if(item == NULL) return false;
+
+        memcpy(item, key->chars, key->length);
+        item[key->length] = '=';
+        memcpy(item + key->length + 1, value->chars, value->length + 1);
+        list->items[list->count++] = item;
+    }
+    return true;
+}
+
 static bool checkEnv(VM* vm, const char* name, ObjectMap* env){
     for(int i = 0; i < env->table.capacity; i++){
         Entry* entry = &env->table.entries[i];

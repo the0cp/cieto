@@ -37,6 +37,13 @@ static CieStatus mapInterpreterStatus(InterpreterStatus status){
     return CIE_STATUS_RUNTIME_ERROR;
 }
 
+// setjmp must stay in the host entry point until the protected operation returns.
+static CieStatus recoverHostError(VM* vm){
+    vm->errorTarget = NULL;
+    recover(vm);
+    return mapInterpreterStatus(vm->errorStatus);
+}
+
 static Value callHostFunc(VM* vm, int argCount, Value* args){
     Value callee = args[-1];
     // the callee is stored immediately before the first arg
@@ -63,10 +70,6 @@ static Value callHostFunc(VM* vm, int argCount, Value* args){
     func->hostFunc(&call, func->userData);
 
     return call.result;
-}
-
-static bool isValidArgIndex(const CieCall* call, int index){
-    return call != NULL && index >= 0 && index < call->argCount;
 }
 
 static void setCallResult(CieCall* call, Value value){
@@ -127,22 +130,12 @@ static CieStatus toInternalValue(
             *internalValue = hostNumber(publicValue->as.number);
             return CIE_STATUS_OK;
         case CIE_VALUE_STRING:{
-            if(!validString(publicValue->as.string)){
+            CieString text = publicValue->as.string;
+            if(!validString(text)){
                 return setApiError(vm, CIE_STATUS_INVALID_ARGUMENT,
                     "String arguments require non-null data and a supported length.");
             }
-
-            const char* data = publicValue->as.string.data;
-            if(data == NULL){
-                data = "";
-            }
-
-            ObjectString* string = copyString(
-                vm,
-                data,
-                (int)publicValue->as.string.length
-            );
-            *internalValue = OBJECT_VAL(string);
+            *internalValue = OBJECT_VAL(copyString(vm, text.data ? text.data : "", (int)text.length));
             return CIE_STATUS_OK;
         }
         case CIE_VALUE_HANDLE:{
@@ -188,35 +181,31 @@ static CieStatus toInternalValue(
     }
 }
 
-static CieStatus fromInternalValue(VM* vm, Value internalValue, CieValue* publicValue){
-    if(IS_NULL(internalValue)){
-        *publicValue = cie_value_null();
-        return CIE_STATUS_OK;
+static CieValueType publicType(Value value){
+    if(IS_NULL(value)) return CIE_VALUE_NULL;
+    if(IS_BOOL(value)) return CIE_VALUE_BOOL;
+    if(IS_NUM(value)) return CIE_VALUE_NUMBER;
+    if(IS_STRING(value)) return CIE_VALUE_STRING;
+    return CIE_VALUE_OTHER;
+}
+
+static CieStatus fromInternalValue(VM* vm, Value value, CieValue* result){
+    switch(publicType(value)){
+        case CIE_VALUE_NULL:   *result = cie_null(); break;
+        case CIE_VALUE_BOOL:   *result = cie_bool(AS_BOOL(value)); break;
+        case CIE_VALUE_NUMBER: *result = cie_num(AS_NUM(value)); break;
+        case CIE_VALUE_STRING:{
+            const ObjectString* text = AS_STRING(value);
+            vm->apiResult = value;
+            *result = cie_strn(text->chars, text->length);
+            break;
+        }
+        default:
+            result->type = CIE_VALUE_OTHER;
+            return setApiError(vm, CIE_STATUS_UNSUPPORTED_TYPE,
+                "Use a rooted result for this Cieto value.");
     }
-
-    if(IS_BOOL(internalValue)){
-        *publicValue = cie_value_bool(AS_BOOL(internalValue));
-        return CIE_STATUS_OK;
-    }
-
-    if(IS_NUM(internalValue)){
-        *publicValue = cie_value_number(AS_NUM(internalValue));
-        return CIE_STATUS_OK;
-    }
-
-    if(IS_STRING(internalValue)){
-        ObjectString* string = AS_STRING(internalValue);
-
-        vm->apiResult = internalValue;
-        publicValue->type = CIE_VALUE_STRING;
-        publicValue->as.string.data = string->chars;
-        publicValue->as.string.length = (size_t)string->length;
-        return CIE_STATUS_OK;
-    }
-
-    publicValue->type = CIE_VALUE_OTHER;
-    return setApiError(vm, CIE_STATUS_UNSUPPORTED_TYPE,
-        "Use a rooted result for this Cieto value.");
+    return CIE_STATUS_OK;
 }
 
 CieValue cie_value_null(void){
@@ -344,20 +333,11 @@ CieStatus cie_vm_eval(
         return setApiError(vm, CIE_STATUS_INVALID_ARGUMENT, "Expected Cieto source.");
     }
 
-    if(source_name == NULL){
-        source_name = "<embedded>";
-    }
-
-    InterpreterStatus status = interpret(vm, source, source_name);
-    return mapInterpreterStatus(status);
+    return mapInterpreterStatus(interpret(vm, source, source_name ? source_name : "<embedded>"));
 }
 
 int cie_call_arg_count(const CieCall* call){
-    if(call == NULL){
-        return 0;
-    }
-
-    return call->argCount;
+    return call ? call->argCount : 0;
 }
 
 void cie_vm_set_output(CieVM* vm, CieWriteFunc func, void* userData){
@@ -378,79 +358,33 @@ void cie_vm_set_error_output(CieVM* vm, CieWriteFunc func, void* userData){
     vm->errOutput.userData = userData;
 }
 
+static Value callArgument(const CieCall* call, int index){
+    return call && index >= 0 && index < call->argCount ? call->args[index] : EMPTY_VAL;
+}
+
 CieValueType cie_call_arg_type(const CieCall* call, int index){
-    if(!isValidArgIndex(call, index)){
-        return CIE_VALUE_OTHER;
-    }
-
-    Value value = call->args[index];
-
-    if(IS_NULL(value)){
-        return CIE_VALUE_NULL;
-    }
-
-    if(IS_BOOL(value)){
-        return CIE_VALUE_BOOL;
-    }
-
-    if(IS_NUM(value)){
-        return CIE_VALUE_NUMBER;
-    }
-
-    if(IS_STRING(value)){
-        return CIE_VALUE_STRING;
-    }
-
-    return CIE_VALUE_OTHER;
+    return publicType(callArgument(call, index));
 }
 
 bool cie_call_get_bool(const CieCall* call, int index, bool* result){
-    if(result == NULL || !isValidArgIndex(call, index)){
-        return false;
-    }
-
-    Value value = call->args[index];
-
-    if(!IS_BOOL(value)){
-        return false;
-    }
-
+    Value value = callArgument(call, index);
+    if(!result || !IS_BOOL(value)) return false;
     *result = AS_BOOL(value);
     return true;
 }
 
 bool cie_call_get_number(const CieCall* call, int index, double* result){
-    if(result == NULL || !isValidArgIndex(call, index)){
-        return false;
-    }
-
-    Value value = call->args[index];
-
-    if(!IS_NUM(value)){
-        return false;
-    }
-
+    Value value = callArgument(call, index);
+    if(!result || !IS_NUM(value)) return false;
     *result = AS_NUM(value);
     return true;
 }
 
 const char* cie_call_get_string(const CieCall* call, int index, size_t* length){
-    if(!isValidArgIndex(call, index)){
-        return NULL;
-    }
-
-    Value value = call->args[index];
-
-    if(!IS_STRING(value)){
-        return NULL;
-    }
-
-    ObjectString* string = AS_STRING(value);
-
-    if(length != NULL){
-        *length = string->length;
-    }
-
+    Value value = callArgument(call, index);
+    if(!IS_STRING(value)) return NULL;
+    const ObjectString* string = AS_STRING(value);
+    if(length) *length = string->length;
     return string->chars;
 }
 
@@ -513,34 +447,20 @@ CieStatus cie_vm_register_native(CieVM* vm, const char* name, CieNativeFunc func
 
     jmp_buf errorTarget;
     vm->errorTarget = &errorTarget;
-
     if(setjmp(errorTarget) != 0){
-        vm->errorTarget = NULL;
-        recover(vm);
-        return mapInterpreterStatus(vm->errorStatus);
+        return recoverHostError(vm);
     }
-
-    ObjectString* key = copyString(vm, name, (int)nameLength);
 
     // Root the key while the function object and global table may allocate.
+    ObjectString* key = copyString(vm, name, (int)nameLength);
     push(vm, OBJECT_VAL(key));
-
     ObjectCFunc* native = newHostCFunc(vm, callHostFunc, function, user_data);
-
     push(vm, OBJECT_VAL(native));
-
     bool success = globalSetName(vm, &vm->globals, key, OBJECT_VAL(native));
-
     pop(vm);
     pop(vm);
-
     vm->errorTarget = NULL;
-
-    if(!success){
-        return CIE_STATUS_RUNTIME_ERROR;
-    }
-
-    return CIE_STATUS_OK;
+    return success ? CIE_STATUS_OK : CIE_STATUS_RUNTIME_ERROR;
 }
 
 CieStatus cie_vm_import(CieVM* vm, const char* spec, CieModule** module){
@@ -559,9 +479,7 @@ CieStatus cie_vm_import(CieVM* vm, const char* spec, CieModule** module){
     jmp_buf errorTarget;
     vm->errorTarget = &errorTarget;
     if(setjmp(errorTarget) != 0){
-        vm->errorTarget = NULL;
-        recover(vm);
-        return mapInterpreterStatus(vm->errorStatus);
+        return recoverHostError(vm);
     }
 
     ObjectString* key = copyString(vm, spec, (int)length);
@@ -603,23 +521,13 @@ static CieStatus accessFromHost(
         return setApiError(vm, CIE_STATUS_RUNTIME_ERROR, "Stack overflow.");
     }
 
-    jmp_buf errorTarget;
-    vm->errorTarget = &errorTarget;
-    if(setjmp(errorTarget) != 0){
-        vm->errorTarget = NULL;
-        recover(vm);
-        return mapInterpreterStatus(vm->errorStatus);
-    }
-
-    CieStatus status = CIE_STATUS_OK;
     Value value;
     if(target->callee != NULL){
         value = target->callee->value;
     }else{
         size_t length = strlen(name);
         if(length > INT_MAX){
-            status = setApiError(vm, CIE_STATUS_INVALID_ARGUMENT, "Cieto name is too long.");
-            goto done;
+            return setApiError(vm, CIE_STATUS_INVALID_ARGUMENT, "Cieto name is too long.");
         }
         CieModule* module = target->module;
         GlobalEnv* env = module != NULL ? &module->members : &vm->globals;
@@ -630,11 +538,17 @@ static CieStatus accessFromHost(
             }else{
                 snprintf(vm->lastError, sizeof(vm->lastError), "Global function '%s' is not defined.", name);
             }
-            status = CIE_STATUS_RUNTIME_ERROR;
-            goto done;
+            return CIE_STATUS_RUNTIME_ERROR;
         }
     }
 
+    jmp_buf errorTarget;
+    vm->errorTarget = &errorTarget;
+    if(setjmp(errorTarget) != 0){
+        return recoverHostError(vm);
+    }
+
+    CieStatus status = CIE_STATUS_OK;
     // Capacity was checked once. Publish each slot to the GC before converting the next.
     *vm->stackTop++ = value;
     for(int i = 0; i < argCount; i++){
@@ -857,9 +771,7 @@ CieStatus cie_get_rooted(
     jmp_buf errorTarget;
     vm->errorTarget = &errorTarget;
     if(setjmp(errorTarget) != 0){
-        vm->errorTarget = NULL;
-        recover(vm);
-        return mapInterpreterStatus(vm->errorStatus);
+        return recoverHostError(vm);
     }
     *result = retainValue(vm, value);
     vm->errorTarget = NULL;

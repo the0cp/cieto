@@ -29,11 +29,6 @@ typedef struct{
     bool ok;
 }PipeWrite;
 
-typedef struct{
-    char** items;
-    size_t count;
-}EnvList;
-
 static DWORD WINAPI readPipeThread(LPVOID raw){
     PipeRead* read = (PipeRead*)raw;
     char chunk[PROC_PIPE_BYTES];
@@ -305,33 +300,6 @@ static bool buildCmdLine(char** argv, ProcBuffer* cmd){
     return true;
 }
 
-static void envListFree(EnvList* list){
-    for(size_t i = 0; i < list->count; i++){
-        free(list->items[i]);
-    }
-    free(list->items);
-}
-
-static bool envEntryEq(const char* entry, ObjectString* key){
-    if(entry[0] == '='){
-        return false;
-    }
-
-    const char* equal = strchr(entry, '=');
-    size_t len = equal != NULL ? (size_t)(equal - entry) : strlen(entry);
-    return len == key->length && _strnicmp(entry, key->chars, len) == 0;
-}
-
-static bool envHasKey(ObjectMap* env, const char* entry){
-    for(int i = 0; i < env->table.capacity; i++){
-        Entry* item = &env->table.entries[i];
-        if(!IS_EMPTY(item->key) && envEntryEq(entry, AS_STRING(item->key))){
-            return true;
-        }
-    }
-    return false;
-}
-
 static bool checkEnvNames(VM* vm, const char* name, ObjectMap* env){
     for(int i = 0; i < env->table.capacity; i++){
         Entry* left = &env->table.entries[i];
@@ -355,25 +323,6 @@ static bool checkEnvNames(VM* vm, const char* name, ObjectMap* env){
         }
     }
 
-    return true;
-}
-
-static bool appendEnv(EnvList* list, ObjectString* key, ObjectString* value){
-    if(key->length > SIZE_MAX - value->length - 2){
-        return false;
-    }
-
-    size_t len = key->length + value->length + 1;
-    char* entry = (char*)malloc(len + 1);
-    if(entry == NULL){
-        return false;
-    }
-
-    memcpy(entry, key->chars, key->length);
-    entry[key->length] = '=';
-    memcpy(entry + key->length + 1, value->chars, value->length);
-    entry[len] = '\0';
-    list->items[list->count++] = entry;
     return true;
 }
 
@@ -403,46 +352,16 @@ static bool buildEnv(VM* vm, const char* name, ObjectMap* env, char** block){
         inherited++;
     }
 
-    if(inherited > SIZE_MAX - (size_t)env->table.count){
-        FreeEnvironmentStringsA(raw);
-        runtimeError(vm, "%s environment is too large.\n", name);
-        return false;
-    }
-
-    EnvList list = {0};
-    list.items = (char**)calloc(inherited + (size_t)env->table.count, sizeof(char*));
-    if(list.items == NULL){
-        FreeEnvironmentStringsA(raw);
-        runtimeError(vm, "%s could not allocate the environment.\n", name);
-        return false;
-    }
-
-    for(const char* item = raw; *item != '\0'; item += strlen(item) + 1){
-        if(envHasKey(env, item)){
-            continue;
-        }
-
-        char* copy = strdup(item);
-        if(copy == NULL){
-            FreeEnvironmentStringsA(raw);
-            envListFree(&list);
-            runtimeError(vm, "%s could not allocate the environment.\n", name);
-            return false;
-        }
-        list.items[list.count++] = copy;
+    ProcEnv list = {0};
+    bool ok = initProcEnv(&list, inherited, env);
+    for(const char* item = raw; ok && *item != '\0'; item += strlen(item) + 1){
+        ok = inheritProcEnv(&list, env, item);
     }
     FreeEnvironmentStringsA(raw);
-
-    for(int i = 0; i < env->table.capacity; i++){
-        Entry* entry = &env->table.entries[i];
-        if(IS_EMPTY(entry->key)){
-            continue;
-        }
-        if(!appendEnv(&list, AS_STRING(entry->key), AS_STRING(entry->value))){
-            envListFree(&list);
-            runtimeError(vm, "%s could not allocate the environment.\n", name);
-            return false;
-        }
+    if(!ok || !appendProcOverrides(&list, env)){
+        freeProcEnv(&list);
+        runtimeError(vm, "%s could not allocate the environment.\n", name);
+        return false;
     }
 
     qsort(list.items, list.count, sizeof(char*), cmpEnv);
@@ -451,7 +370,7 @@ static bool buildEnv(VM* vm, const char* name, ObjectMap* env, char** block){
     for(size_t i = 0; i < list.count; i++){
         size_t len = strlen(list.items[i]) + 1;
         if(size > SIZE_MAX - len){
-            envListFree(&list);
+            freeProcEnv(&list);
             runtimeError(vm, "%s environment is too large.\n", name);
             return false;
         }
@@ -460,7 +379,7 @@ static bool buildEnv(VM* vm, const char* name, ObjectMap* env, char** block){
 
     char* data = (char*)calloc(size, 1);
     if(data == NULL){
-        envListFree(&list);
+        freeProcEnv(&list);
         runtimeError(vm, "%s could not allocate the environment.\n", name);
         return false;
     }
@@ -472,7 +391,7 @@ static bool buildEnv(VM* vm, const char* name, ObjectMap* env, char** block){
         next += len;
     }
 
-    envListFree(&list);
+    freeProcEnv(&list);
     *block = data;
     return true;
 }

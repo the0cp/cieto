@@ -12,9 +12,11 @@
 #include <sys/stat.h>
 
 #ifdef _WIN32
-#include <direct.h> // for _mkdir
+#include <direct.h>
 #include <io.h>
+#include <windows.h>
 #else
+#include <dirent.h>
 #include <unistd.h>
 #endif
 
@@ -26,20 +28,7 @@
 #include "registry.h"
 #include "fs.h"
 #include "glob.h"
-
-#ifdef _WIN32
-    #include <windows.h>
-    #define PATH_SEP '\\'
-    #define PATH_SEP_STR "\\"
-#else
-    #include <dirent.h>
-    #include <sys/stat.h>
-    #define PATH_SEP '/'
-    #define PATH_SEP_STR "/"
-#endif
-
-static bool is_excluded(VM* vm, const char* filename, Value excludeVal, bool ignoreCase);
-static void scan_dir(VM* vm, const char* baseDir, const char* relDir, ObjectList* list, GlobConfig* config);
+#include "path.h"
 
 static void reportFileError(VM* vm, const char* action, const char* path, int errorCode){
     if(path != NULL){
@@ -55,86 +44,45 @@ static void reportFileError(VM* vm, const char* action, const char* path, int er
     }
 }
 
-static bool readRemainingFile(VM* vm, FILE* file, char** content, size_t* length){
-    size_t capacity = 1;
+// Keep the buffer outside GC until the caller has handled any close error.
+static ObjectString* readRemainingFile(VM* vm, FILE* file){
+    size_t capacity = 0;
     size_t used = 0;
-    char* buffer = (char*)malloc(capacity);
-    if(buffer == NULL){
-        runtimeError(vm, "Could not allocate memory for file content.");
-        return false;
-    }
-
+    ObjectString* buffer = NULL;
     char chunk[4096];
-    while(true){
+    for(;;){
         errno = 0;
-        size_t readBytes = fread(chunk, 1, sizeof(chunk), file);
-        if(readBytes == 0){
-            break;
+        size_t n = fread(chunk, 1, sizeof(chunk), file);
+        if(ferror(file)){
+            int errorCode = errno;
+            free(buffer);
+            reportFileError(vm, "Could not read file", NULL, errorCode);
+            return NULL;
         }
-
-        if(readBytes > (size_t)INT_MAX - used){
+        if(n > (size_t)INT_MAX - used){
             free(buffer);
             runtimeError(vm, "File content is too large to read.");
-            return false;
+            return NULL;
         }
 
-        size_t required = used + readBytes + 1;
-        if(required > capacity){
-            size_t newCapacity = capacity;
-            while(newCapacity < required){
-                if(newCapacity > ((size_t)INT_MAX + 1) / 2){
-                    newCapacity = required;
-                    break;
-                }
-                newCapacity *= 2;
-            }
-
-            char* resized = (char*)realloc(buffer, newCapacity);
-            if(resized == NULL){
+        if(!buffer || used + n > capacity){
+            capacity *= 2;
+            if(capacity < used + n) capacity = used + n;
+            if(capacity > INT_MAX) capacity = INT_MAX;
+            ObjectString* next = realloc(buffer, sizeof(*buffer) + capacity + 1);
+            if(!next){
                 free(buffer);
                 runtimeError(vm, "Could not allocate memory for file content.");
-                return false;
+                return NULL;
             }
-            buffer = resized;
-            capacity = newCapacity;
+            buffer = next;
         }
-
-        memcpy(buffer + used, chunk, readBytes);
-        used += readBytes;
+        if(n == 0) break;
+        memcpy(buffer->chars + used, chunk, n);
+        used += n;
     }
-
-    if(ferror(file)){
-        int errorCode = errno;
-        free(buffer);
-        reportFileError(vm, "Could not read file", NULL, errorCode);
-        return false;
-    }
-
-    buffer[used] = '\0';
-    *content = buffer;
-    *length = used;
-    return true;
-}
-
-static bool writeAndCloseFile(VM* vm, FILE* file, ObjectString* content, const char* path){
-    errno = 0;
-    size_t written = fwrite(content->chars, 1, (size_t)content->length, file);
-    int writeError = errno;
-    bool writeFailed = written != (size_t)content->length || ferror(file);
-
-    errno = 0;
-    int closeResult = fclose(file);
-    int closeError = errno;
-
-    if(writeFailed){
-        reportFileError(vm, "Could not write all content to file", path, writeError);
-        return false;
-    }
-    if(closeResult != 0){
-        reportFileError(vm, "Could not close file after writing", path, closeError);
-        return false;
-    }
-    return true;
+    buffer->length = used;
+    return buffer;
 }
 
 #define GET_FILE(val) \
@@ -155,15 +103,9 @@ Value file_read(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    char* content;
-    size_t length;
-    if(!readRemainingFile(vm, fileObj->handle, &content, &length)){
-        return NULL_VAL;
-    }
-
-    Value result = OBJECT_VAL(copyString(vm, content, (int)length));
-    free(content);
-    return result;
+    ObjectString* content = readRemainingFile(vm, fileObj->handle);
+    if(!content) return NULL_VAL;
+    return OBJECT_VAL(adoptString(vm, content, (int)content->length));
 }
 
 Value file_close(VM* vm, int argCount, Value* args){
@@ -293,9 +235,8 @@ static Value fs_readFile(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    char* content;
-    size_t length;
-    if(!readRemainingFile(vm, file, &content, &length)){
+    ObjectString* content = readRemainingFile(vm, file);
+    if(!content){
         fclose(file);
         return NULL_VAL;
     }
@@ -308,9 +249,7 @@ static Value fs_readFile(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    Value result = OBJECT_VAL(copyString(vm, content, (int)length));
-    free(content);
-    return result;
+    return OBJECT_VAL(adoptString(vm, content, (int)content->length));
 }
 
 static Value fs_readLines(VM* vm, int argCount, Value* args){
@@ -366,27 +305,41 @@ static Value fs_readLines(VM* vm, int argCount, Value* args){
     return OBJECT_VAL(list);
 }
 
+static Value writeFile(VM* vm, const char* path, const ObjectString* content, bool append){
+    errno = 0;
+    FILE* file = fopen(path, append ? "ab" : "wb");
+    if(!file){
+        const char* error = append ? "Could not open file for appending" : "Could not open file for writing";
+        reportFileError(vm, error, path, errno);
+        return NULL_VAL;
+    }
+
+    errno = 0;
+    size_t written = fwrite(content->chars, 1, content->length, file);
+    int writeError = errno;
+    bool writeFailed = written != content->length || ferror(file);
+
+    errno = 0;
+    int closeResult = fclose(file);
+    int closeError = errno;
+
+    if(writeFailed){
+        reportFileError(vm, "Could not write all content to file", path, writeError);
+        return NULL_VAL;
+    }
+    if(closeResult != 0){
+        reportFileError(vm, "Could not close file after writing", path, closeError);
+        return NULL_VAL;
+    }
+    return BOOL_VAL(true);
+}
+
 static Value fs_writeFile(VM* vm, int argCount, Value* args){
     if(argCount != 2 || !IS_STRING(args[0]) || !IS_STRING(args[1])){
         runtimeError(vm, "fs.write expects two string arguments.\n");
         return NULL_VAL;
     }
-
-    char* path = AS_CSTRING(args[0]);
-    ObjectString* content = AS_STRING(args[1]);
-
-    errno = 0;
-    FILE* file = fopen(path, "wb");
-    if(!file){
-        reportFileError(vm, "Could not open file for writing", path, errno);
-        return NULL_VAL;
-    }
-
-    if(!writeAndCloseFile(vm, file, content, path)){
-        return NULL_VAL;
-    }
-
-    return BOOL_VAL(true);
+    return writeFile(vm, AS_CSTRING(args[0]), AS_STRING(args[1]), false);
 }
 
 static Value fs_appendFile(VM* vm, int argCount, Value* args){
@@ -394,21 +347,7 @@ static Value fs_appendFile(VM* vm, int argCount, Value* args){
         runtimeError(vm, "fs.append expects path and content strings.\n");
         return NULL_VAL;
     }
-
-    char* path = AS_CSTRING(args[0]);
-    ObjectString* content = AS_STRING(args[1]);
-
-    errno = 0;
-    FILE* file = fopen(path, "ab");
-    if(!file){
-        reportFileError(vm, "Could not open file for appending", path, errno);
-        return NULL_VAL;
-    }
-
-    if(!writeAndCloseFile(vm, file, content, path)){
-        return NULL_VAL;
-    }
-    return BOOL_VAL(true);
+    return writeFile(vm, AS_CSTRING(args[0]), AS_STRING(args[1]), true);
 }
 
 static bool checkPaths(VM* vm, const char* name, int expected, int argCount, Value* args){
@@ -606,19 +545,19 @@ static Value fs_remove(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    char* path = AS_CSTRING(args[0]);
-    if(remove(path) == 0){
-        return BOOL_VAL(true);
-    }else{
-        return BOOL_VAL(false);
-    }
+    return BOOL_VAL(remove(AS_CSTRING(args[0])) == 0);
 }
 
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <dirent.h>
-#endif
+typedef struct{
+    const char* base;
+    const char* pattern;
+    bool ignoreCase;
+    Value exclude;
+    bool recursive;
+    ObjectList* matches;
+}GlobSearch;
+
+static void scanDir(VM* vm, const GlobSearch* search, const char* relDir);
 
 static Value fs_listDir(VM* vm, int argCount, Value* args){
     if(argCount != 1){
@@ -626,46 +565,37 @@ static Value fs_listDir(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    GlobConfig config;
-
-    config.pattern = "*";
-    config.ignoreCase = false;
-    config.excludeVal = NULL_VAL;
-    config.recursive = false;
-    const char* baseDir = ".";
-
+    GlobSearch search = {.base = ".", .pattern = "*", .exclude = NULL_VAL};
     if(IS_STRING(args[0])){
-        baseDir = AS_CSTRING(args[0]);
+        search.base = AS_CSTRING(args[0]);
     }else if(IS_INSTANCE(args[0])){
-        ObjectInstance* instant = AS_INSTANCE(args[0]);
+        ObjectInstance* instance = AS_INSTANCE(args[0]);
         Value val;
-        
-        if(instanceGetField(vm, instant, copyString(vm, "Dir", 3), &val) && IS_STRING(val)){
-            baseDir = AS_CSTRING(val);
+
+        if(instanceGetField(vm, instance, copyString(vm, "Dir", 3), &val) && IS_STRING(val)){
+            search.base = AS_CSTRING(val);
         }
-        if(instanceGetField(vm, instant, copyString(vm, "Pattern", 7), &val) && IS_STRING(val)){
-            config.pattern = AS_CSTRING(val);
+        if(instanceGetField(vm, instance, copyString(vm, "Pattern", 7), &val) && IS_STRING(val)){
+            search.pattern = AS_CSTRING(val);
         }
-        if(instanceGetField(vm, instant, copyString(vm, "IgnoreCase", 10), &val) && IS_BOOL(val)){
-            config.ignoreCase = AS_BOOL(val);
+        if(instanceGetField(vm, instance, copyString(vm, "IgnoreCase", 10), &val) && IS_BOOL(val)){
+            search.ignoreCase = AS_BOOL(val);
         }
-        if(instanceGetField(vm, instant, copyString(vm, "Exclude", 7), &val)){
-            config.excludeVal = val;
+        if(instanceGetField(vm, instance, copyString(vm, "Exclude", 7), &val)){
+            search.exclude = val;
         }
-        if(instanceGetField(vm, instant, copyString(vm, "Recursive", 9), &val) && IS_BOOL(val)){
-            config.recursive = AS_BOOL(val);
+        if(instanceGetField(vm, instance, copyString(vm, "Recursive", 9), &val) && IS_BOOL(val)){
+            search.recursive = AS_BOOL(val);
         }
     }else{
         runtimeError(vm, "fs.list argument must be a string or a Glob object.\n");
         return NULL_VAL;
     }
 
-    ObjectList* list = newList(vm);
-    push(vm, OBJECT_VAL(list));
-
-    scan_dir(vm, baseDir, "", list, &config);
-    pop(vm);
-    return OBJECT_VAL(list);
+    search.matches = newList(vm);
+    push(vm, OBJECT_VAL(search.matches));
+    scanDir(vm, &search, "");
+    return pop(vm);
 }
 
 static Value fs_mkdir(VM* vm, int argCount, Value* args){
@@ -693,122 +623,79 @@ static Value fs_isDir(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    char* path = AS_CSTRING(args[0]);
-    struct stat statbuf;
-
-    if(stat(path, &statbuf) != 0){
-        return BOOL_VAL(false);
-    }
-
-    if(S_ISDIR(statbuf.st_mode)){
-        return BOOL_VAL(true);
-    }
-
-    return BOOL_VAL(false);
+    struct stat info;
+    return BOOL_VAL(stat(AS_CSTRING(args[0]), &info) == 0 && S_ISDIR(info.st_mode));
 }
 
-static bool is_excluded(VM* vm, const char* filename, Value excludeVal, bool ignoreCase){
-    if(IS_NUM(excludeVal))  return false;
-    if(IS_STRING(excludeVal))   return glob_match_string(filename, AS_CSTRING(excludeVal), ignoreCase);
-    if(IS_LIST(excludeVal)){
-        ObjectList* list = AS_LIST(excludeVal);
-        for(int i = 0; i < list->count; i++){
-            if(IS_STRING(list->items[i])){
-                if(glob_match_string(filename, AS_CSTRING(list->items[i]), ignoreCase)){
-                    return true;
-                }
-            }
+static bool isExcluded(const GlobSearch* search, const char* path){
+    if(IS_STRING(search->exclude)){
+        return glob_match_string(path, AS_CSTRING(search->exclude), search->ignoreCase);
+    }
+    if(!IS_LIST(search->exclude)) return false;
+    const ObjectList* list = AS_LIST(search->exclude);
+    for(int i = 0; i < list->count; i++){
+        Value pattern = list->items[i];
+        if(IS_STRING(pattern) && glob_match_string(path, AS_CSTRING(pattern), search->ignoreCase)){
+            return true;
         }
     }
     return false;
 }
 
-static void scan_dir(VM* vm, const char* baseDir, const char* relDir, ObjectList* list, GlobConfig* config){
-    char fullPath[2048];
-    if(strlen(relDir) == 0){
-        snprintf(fullPath, sizeof(fullPath), "%s", baseDir);
+static void visitEntry(VM* vm, const GlobSearch* search, const char* dir, const char* name, bool isDir){
+    if(strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return;
+
+    char path[1024];
+    if(*dir){
+        snprintf(path, sizeof(path), "%s%c%s", dir, PATH_SEP, name);
     }else{
-        snprintf(fullPath, sizeof(fullPath), "%s%c%s", baseDir, PATH_SEP, relDir);
+        snprintf(path, sizeof(path), "%s", name);
+    }
+    if(glob_match_string(path, search->pattern, search->ignoreCase) && !isExcluded(search, path)){
+        ObjectString* str = copyString(vm, path, (int)strlen(path));
+        push(vm, OBJECT_VAL(str));
+        appendToList(vm, search->matches, OBJECT_VAL(str));
+        pop(vm);
+    }
+    if(isDir && search->recursive){
+        scanDir(vm, search, path);
+    }
+}
+
+#ifndef _WIN32
+static bool entryIsDir(DIR* dir, const struct dirent* entry){
+#ifdef _DIRENT_HAVE_D_TYPE
+    if(entry->d_type != DT_UNKNOWN) return entry->d_type == DT_DIR;
+#endif
+    struct stat st;
+    return fstatat(dirfd(dir), entry->d_name, &st, 0) == 0 && S_ISDIR(st.st_mode);
+}
+#endif
+
+static void scanDir(VM* vm, const GlobSearch* search, const char* relDir){
+    char path[2048];
+    if(*relDir){
+        snprintf(path, sizeof(path), "%s%c%s", search->base, PATH_SEP, relDir);
+    }else{
+        snprintf(path, sizeof(path), "%s", search->base);
     }
 #ifdef _WIN32
-    char searchPath[2048];
-    snprintf(searchPath, sizeof(searchPath), "%s\\*.*", fullPath);
-
-    WIN32_FIND_DATA fd;
-    HANDLE hFind = FindFirstFile(searchPath, &fd);
-    
-    if(hFind != INVALID_HANDLE_VALUE){
-        do {
-            if(strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
-            
-            char relPath[1024];
-            if(strlen(relDir) == 0){
-                snprintf(relPath, sizeof(relPath), "%s", fd.cFileName);
-            }else{
-                snprintf(relPath, sizeof(relPath), "%s\\%s", relDir, fd.cFileName);
-            }
-
-            bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
-
-            if(glob_match_string(relPath, config->pattern, config->ignoreCase)){
-                if(!is_excluded(vm, relPath, config->excludeVal, config->ignoreCase)){
-                    ObjectString* str = copyString(vm, relPath, strlen(relPath));
-                    push(vm, OBJECT_VAL(str));
-                    appendToList(vm, list, OBJECT_VAL(str));
-                    pop(vm);
-                }
-            }
-
-            if(isDir && config->recursive){
-                scan_dir(vm, baseDir, relPath, list, config);
-            }
-
-        }while(FindNextFile(hFind, &fd));
-        FindClose(hFind);
-    }
+    char pattern[sizeof(path) + 4];
+    snprintf(pattern, sizeof(pattern), "%s\\*.*", path);
+    WIN32_FIND_DATAA entry;
+    HANDLE dir = FindFirstFileA(pattern, &entry);
+    if(dir == INVALID_HANDLE_VALUE) return;
+    do{
+        visitEntry(vm, search, relDir, entry.cFileName, entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    }while(FindNextFileA(dir, &entry));
+    FindClose(dir);
 #else
-    DIR* dir = opendir(fullPath);
-    if (!dir) return;
-
-    struct dirent* ent;
-    while((ent = readdir(dir)) != NULL){
-        if(strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-
-        char relPath[1024];
-        if(strlen(relDir) == 0){
-            snprintf(relPath, sizeof(relPath), "%s", ent->d_name);
-        }else{
-            snprintf(relPath, sizeof(relPath), "%s/%s", relDir, ent->d_name);
-        }
-
-        bool isDir = false;
-
-    #ifdef _DIRENT_HAVE_D_TYPE
-        if(ent->d_type == DT_DIR) isDir = true;
-        else if(ent->d_type == DT_UNKNOWN){
-             struct stat st;
-             char absStatPath[2048];
-             snprintf(absStatPath, sizeof(absStatPath), "%s/%s", fullPath, ent->d_name);
-             if (stat(absStatPath, &st) == 0 && S_ISDIR(st.st_mode)) isDir = true;
-        }
-    #else
-        struct stat st;
-        char absStatPath[2048];
-        snprintf(absStatPath, sizeof(absStatPath), "%s/%s", fullPath, ent->d_name);
-        if(stat(absStatPath, &st) == 0 && S_ISDIR(st.st_mode)) isDir = true;
-    #endif
-        if(glob_match_string(relPath, config->pattern, config->ignoreCase)){
-            if(!is_excluded(vm, relPath, config->excludeVal, config->ignoreCase)){
-                ObjectString* str = copyString(vm, relPath, strlen(relPath));
-                push(vm, OBJECT_VAL(str));
-                appendToList(vm, list, OBJECT_VAL(str));
-                pop(vm);
-            }
-        }
-
-        if(isDir && config->recursive){
-            scan_dir(vm, baseDir, relPath, list, config);
-        }
+    DIR* dir = opendir(path);
+    if(!dir) return;
+    struct dirent* entry;
+    while((entry = readdir(dir)) != NULL){
+        bool isDir = search->recursive && entryIsDir(dir, entry);
+        visitEntry(vm, search, relDir, entry->d_name, isDir);
     }
     closedir(dir);
 #endif
