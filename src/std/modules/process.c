@@ -431,7 +431,7 @@ static Value makeResult(VM* vm, const ProcOpts* opts, ProcRun* run){
 
     ObjectList* stages = NULL;
     if(opts->pipeline){
-        stages = newList(vm);
+        stages = newList(vm, run->count);
         mapCString(vm, result, "stages", OBJECT_VAL(stages));
     }
 

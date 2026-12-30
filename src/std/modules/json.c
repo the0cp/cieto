@@ -400,7 +400,7 @@ static const char* readContainer(Decoder* d, int depth, Value* value){
     }
     bool object = *d->cur++ == '{';
     char close = object ? '}' : ']';
-    *value = object ? OBJECT_VAL(newMap(d->vm)) : OBJECT_VAL(newList(d->vm));
+    *value = object ? OBJECT_VAL(newMap(d->vm)) : OBJECT_VAL(newList(d->vm, 0));
     skipSpace(d);
     if(*d->cur == close){
         d->cur++;

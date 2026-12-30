@@ -225,40 +225,26 @@ static void markRoots(VM* vm){
 }
 
 static void sweep(VM* vm){
-    Object* prev = NULL;
-    Object* object = vm->objects;
-    
-    while(object != NULL){
+    Object** link = &vm->objects;
+    while(*link != NULL){
+        Object* object = *link;
         if(object->isMarked){
-            prev = object;
-            object = object->next;
+            object->isMarked = false;
+            link = &object->next;
         }else{
-            Object* unreached = object;
-            object = object->next;
-            if(prev != NULL){
-                prev->next = object;
-            }else{
-                vm->objects = object;
-            }
-            freeObject(vm, unreached);
+            *link = object->next;
+            freeObject(vm, object);
         }
-    }
-    
-    object = vm->objects;
-    while(object != NULL){
-        object->isMarked = false;
-        object = object->next;
     }
 }
 
 void* reallocate(VM* vm, void* ptr, size_t oldSize, size_t newSize){
-    if(newSize >= oldSize){
+    if(newSize > oldSize){
         vm->bytesAllocated += newSize - oldSize;
+        gcOnAlloc(vm, ptr, oldSize, newSize);
     }else{
         vm->bytesAllocated -= oldSize - newSize;
     }
-    
-    gcOnAlloc(vm, ptr, oldSize, newSize);
 
     if(newSize == 0){
         free(ptr);

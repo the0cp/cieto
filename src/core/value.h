@@ -71,8 +71,8 @@ void initValueArray(ValueArray* array);
 void writeValueArray(VM* vm, ValueArray* array, Value value);
 void freeValueArray(VM* vm, ValueArray* array);
 
-char* valueToString(Value value);
 ObjectString* toString(VM* vm, Value value);
+ObjectString* concatValues(VM* vm, Value left, Value right);
 
 void valueWrite(Value value, Writer* writer);
 

@@ -267,7 +267,7 @@ static Value fs_readLines(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    ObjectList* list = newList(vm);
+    ObjectList* list = newList(vm, 0);
     push(vm, OBJECT_VAL(list));
 
     char line[1024];
@@ -592,7 +592,7 @@ static Value fs_listDir(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    search.matches = newList(vm);
+    search.matches = newList(vm, 0);
     push(vm, OBJECT_VAL(search.matches));
     scanDir(vm, &search, "");
     return pop(vm);

@@ -1,5 +1,6 @@
 #define CIETO_MAX_SAFE_INT 9007199254740991.0
 
+#include <limits.h>
 #include <stdio.h>
 
 #include "mem.h"
@@ -23,7 +24,7 @@ static int u64ToString(uint64_t num, char* out){
     return length;
 }
 
-int numToString(double num, char* out, size_t cap){
+static int numToString(double num, char* out, size_t cap){
     if(num == 0.0){
         out[0] = '0';
         out[1] = '\0';
@@ -48,19 +49,22 @@ int numToString(double num, char* out, size_t cap){
     return snprintf(out, cap, "%.14g", num);
 }
 
-char* valueToString(Value value){
-    if(IS_BOOL(value)){
-        return AS_BOOL(value) ? "true" : "false";
-    }else if(IS_NULL(value)){
-        return "null";
-    }else if(IS_NUM(value)){
-        static char num_str[32];
-        numToString(AS_NUM(value), num_str, sizeof(num_str));
-        return num_str;
-    }else if(IS_STRING(value)){
-        return AS_CSTRING(value);
+typedef struct{
+    const char* chars;
+    int length;
+}StringView;
+
+static StringView valueText(Value value, char number[32]){
+    if(IS_STRING(value)){
+        ObjectString* str = AS_STRING(value);
+        return (StringView){str->chars, (int)str->length};
     }
-    return "Unknown";
+    if(IS_NUM(value)){
+        return (StringView){number, numToString(AS_NUM(value), number, 32)};
+    }
+    if(IS_NULL(value)) return (StringView){"null", 4};
+    if(IS_BOOL(value)) return AS_BOOL(value) ? (StringView){"true", 4} : (StringView){"false", 5};
+    return (StringView){"Unknown", 7};
 }
 
 static void appendString(VM* vm, char** buffer, int* length, int* capacity, const char* str, int len){
@@ -71,7 +75,6 @@ static void appendString(VM* vm, char** buffer, int* length, int* capacity, cons
     }
     memcpy(*buffer + *length, str, len);
     *length += len;
-    (*buffer)[*length] = '\0';
 }
 
 ObjectString* toString(VM* vm, Value value){
@@ -79,6 +82,7 @@ ObjectString* toString(VM* vm, Value value){
         return AS_STRING(value);
     }
 
+    char number[32];
     if(IS_LIST(value)){
         ObjectList* list = AS_LIST(value);
         char* buffer = NULL;
@@ -95,12 +99,14 @@ ObjectString* toString(VM* vm, Value value){
                 appendString(vm, &buffer, &length, &capacity, "\"", 1);
                 appendString(vm, &buffer, &length, &capacity, s->chars, s->length);
                 appendString(vm, &buffer, &length, &capacity, "\"", 1);
-            }else if(IS_OBJECT(item)){
-                ObjectString* s = toString(vm, item); 
+            }else if(IS_LIST(item)){
+                ObjectString* s = toString(vm, item);
+                push(vm, OBJECT_VAL(s));
                 appendString(vm, &buffer, &length, &capacity, s->chars, s->length);
+                pop(vm);
             }else{
-                char* s = valueToString(item);
-                appendString(vm, &buffer, &length, &capacity, s, (int)strlen(s));
+                StringView text = valueText(item, number);
+                appendString(vm, &buffer, &length, &capacity, text.chars, text.length);
             }
 
             if(i < list->count - 1){
@@ -114,8 +120,31 @@ ObjectString* toString(VM* vm, Value value){
         reallocate(vm, buffer, capacity, 0);
         return result;
     }
-    char* chars = valueToString(value);
-    return copyStringRaw(vm, chars, (int)strlen(chars));
+    StringView text = valueText(value, number);
+    return copyStringRaw(vm, text.chars, text.length);
+}
+
+ObjectString* concatValues(VM* vm, Value left, Value right){
+    // OP_ADD guarantees one operand is a string, so only one needs conversion.
+    if(IS_LIST(left) || IS_LIST(right)){
+        Value parts[] = {left, right};
+        int i = IS_LIST(left) ? 0 : 1;
+        parts[i] = OBJECT_VAL(toString(vm, parts[i]));
+        push(vm, parts[i]);
+        ObjectString* result = concatStringsRaw(vm, parts, 2);
+        pop(vm);
+        return result;
+    }
+
+    char number[32];
+    StringView a = valueText(left, number);
+    StringView b = valueText(right, number);
+    if(a.length > INT_MAX - b.length) return NULL;
+
+    ObjectString* result = newStringRaw(vm, a.length + b.length);
+    memcpy(result->chars, a.chars, a.length);
+    memcpy(result->chars + a.length, b.chars, b.length);
+    return result;
 }
 
 void initValueArray(ValueArray* array){
@@ -200,8 +229,8 @@ bool isEqual(Value a, Value b){
         case OBJECT_STRING: {
             ObjectString* strA = AS_STRING(a);
             ObjectString* strB = AS_STRING(b);
-            if(strA->hash != strB->hash) return false;
             if(strA->length != strB->length) return false;
+            if(strA->hash && strB->hash && strA->hash != strB->hash) return false;
 
             return memcmp(strA->chars, strB->chars, strA->length) == 0;
         }

@@ -19,6 +19,7 @@ static ObjectString* allocString(VM* vm, ObjectString* buffer, int len, uint64_t
     str->obj.isMarked = false;
     str->length = len;
     str->hash = hash;
+    str->chars[len] = '\0';
     str->obj.next = vm->objects;
     vm->objects = (Object*)str;
 
@@ -39,8 +40,6 @@ static ObjectString* internString(VM* vm, const char* chars, int len, ObjectStri
     if(copy){
         memcpy(str->chars, chars, len);
     }
-    str->chars[len] = '\0';
-
     push(vm, OBJECT_VAL(str));
     tableSet(vm, &vm->strings, OBJECT_VAL(str), NULL_VAL);
     pop(vm);
@@ -62,26 +61,14 @@ ObjectString* takeString(VM* vm, char* chars, int length){
     return string;
 }
 
-ObjectString* copyStringRaw(VM* vm, const char* chars, int len){
-    uint64_t hash = hashString(chars, len, vm->hash_seed);
-
-    ObjectString* str = allocString(vm, NULL, len, hash);
-    memcpy(str->chars, chars, len);
-    str->chars[len] = '\0';
-
-    return str;
+ObjectString* newStringRaw(VM* vm, int len){
+    return allocString(vm, NULL, len, 0);
 }
 
-ObjectString* takeStringRaw(VM* vm, char* chars, int length){
-    uint64_t hash = hashString(chars, length, vm->hash_seed);
-
-    ObjectString* string = allocString(vm, NULL, length, hash);
-    memcpy(string->chars, chars, length);
-    string->chars[length] = '\0';
-
-    reallocate(vm, chars, length + 1, 0);
-
-    return string;
+ObjectString* copyStringRaw(VM* vm, const char* chars, int len){
+    ObjectString* str = newStringRaw(vm, len);
+    memcpy(str->chars, chars, len);
+    return str;
 }
 
 ObjectString* concatStringsRaw(VM* vm, const Value* parts, int count){
@@ -94,7 +81,7 @@ ObjectString* concatStringsRaw(VM* vm, const Value* parts, int count){
         length += partLength;
     }
 
-    ObjectString* result = allocString(vm, NULL, (int)length, 0);
+    ObjectString* result = newStringRaw(vm, (int)length);
     char* dest = result->chars;
 
     for(int i = 0; i < count; i++){
@@ -103,8 +90,6 @@ ObjectString* concatStringsRaw(VM* vm, const Value* parts, int count){
         dest += part->length;
     }
 
-    result->chars[length] = '\0';
-    result->hash = hashString(result->chars, (int)length, vm->hash_seed);
     return result;
 }
 
@@ -127,7 +112,7 @@ ObjectStringBuilder* newStringBuilder(VM* vm){
     return builder;
 }
 
-ObjectList* newList(VM* vm){
+ObjectList* newList(VM* vm, int capacity){
     ObjectList* list = (ObjectList*)reallocate(vm, NULL, 0, sizeof(ObjectList));
     list->obj.type = OBJECT_LIST;
     list->obj.isMarked = false;
@@ -138,7 +123,24 @@ ObjectList* newList(VM* vm){
     list->obj.next = vm->objects;
     vm->objects = (Object*)list;
 
+    if(capacity > 0){
+        push(vm, OBJECT_VAL(list));
+        list->items = GROW_ARRAY(vm, Value, NULL, 0, capacity);
+        list->capacity = capacity;
+        pop(vm);
+    }
     return list;
+}
+
+void growList(VM* vm, ObjectList* list, int extra){
+    size_t needed = (size_t)list->count + extra;
+    size_t capacity = GROW_CAPACITY((size_t)list->capacity);
+    if(capacity < needed || capacity > INT_MAX) capacity = needed;
+    if(capacity > INT_MAX || capacity > SIZE_MAX / sizeof(Value)){
+        raiseVMError(vm, VM_RUNTIME_ERROR, "List is too large.");
+    }
+    list->items = GROW_ARRAY(vm, Value, list->items, list->capacity, capacity);
+    list->capacity = (int)capacity;
 }
 
 ObjectMap * newMap(VM* vm){
@@ -150,20 +152,6 @@ ObjectMap * newMap(VM* vm){
     map->obj.next = vm->objects;
     vm->objects = (Object*)map;
     return map;
-}
-
-void appendToList(VM* vm, ObjectList* list, Value value){
-    if(list->count + 1 > list->capacity){
-        size_t oldCapacity = list->capacity;
-        list->capacity = oldCapacity < 8 ? 8 : oldCapacity * 2;
-        list->items = (Value*)reallocate(
-            vm,
-            list->items,
-            sizeof(Value) * oldCapacity,
-            sizeof(Value) * list->capacity
-        );
-    }
-    list->items[list->count++] = value;
 }
 
 ObjectFunc* newFunction(VM* vm){

@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
 #include <time.h>
 
@@ -909,26 +910,11 @@ static InterpreterStatus run(VM* vm){
             double result = AS_NUM(b) + AS_NUM(c);
             R(GET_ARG_A(instruction)) = NUM_VAL(result);
         }else if(IS_STRING(b) || IS_STRING(c)){
-            push(vm, b);
-            push(vm, c);
-
-            ObjectString* bStr = IS_STRING(b) ? AS_STRING(b) : toString(vm, b);
-            vm->stackTop[-2] = OBJECT_VAL(bStr);
-
-            ObjectString* cStr = IS_STRING(c) ? AS_STRING(c) : toString(vm, c);
-            vm->stackTop[-1] = OBJECT_VAL(cStr);
-
-            ObjectString* result = concatStringsRaw(vm, vm->stackTop - 2, 2);
+            ObjectString* result = concatValues(vm, b, c);
             if(result == NULL){
-                pop(vm);
-                pop(vm);
                 runtimeError(vm, "Concatenated string is too long.");
                 return VM_RUNTIME_ERROR;
             }
-
-            pop(vm);
-            pop(vm);
-
             R(GET_ARG_A(instruction)) = OBJECT_VAL(result);
         }else{
             runtimeError(vm, "Operands must be two numbers or two strings.");
@@ -1015,12 +1001,13 @@ static InterpreterStatus run(VM* vm){
                 size_t len = aStr->length + bStr->length - hasSepA - hasSepB + 1; 
                 // add 1 for sep; it is the length of valid chars
                 
-                char* chars = (char*)reallocate(vm, NULL, 0, len + 1);  // add 1 for '\0'
-                if(chars == NULL){
-                    runtimeError(vm, "Memory allocation failed for path join.");
+                if(len > INT_MAX){
+                    runtimeError(vm, "Joined path is too long.");
                     return VM_RUNTIME_ERROR;
                 }
 
+                ObjectString* result = newStringRaw(vm, (int)len);
+                char* chars = result->chars;
                 memcpy(chars, aStr->chars, aStr->length);
 
                 if(!hasSepA && !hasSepB){
@@ -1032,9 +1019,7 @@ static InterpreterStatus run(VM* vm){
                     memcpy(chars + aStr->length, bStr->chars, bStr->length);
                 }
 
-                chars[len] = '\0';
-
-                R(GET_ARG_A(instruction)) = OBJECT_VAL(takeStringRaw(vm, chars, (int)len));
+                R(GET_ARG_A(instruction)) = OBJECT_VAL(result);
             }
             #undef PATH_SEP
             #undef IS_SEP
@@ -1341,17 +1326,7 @@ static InterpreterStatus run(VM* vm){
         int a = GET_ARG_A(instruction);
         int size = GET_ARG_B(instruction);
 
-        ObjectList* list = newList(vm);
-        push(vm, OBJECT_VAL(list)); // in case of GC during allocation
-        
-        if(size > 0){
-            list->items = (Value*)reallocate(vm, NULL, 0, sizeof(Value) * size);
-            list->capacity = size;
-            list->count = 0;
-        }
-        pop(vm); // pop list after initialization
-        
-        R(a) = OBJECT_VAL(list);
+        R(a) = OBJECT_VAL(newList(vm, size));
     } DISPATCH();
 
     DO_OP_INIT_LIST:
@@ -1366,29 +1341,7 @@ static InterpreterStatus run(VM* vm){
             return VM_RUNTIME_ERROR;
         }
         
-        ObjectList* list = AS_LIST(listVal);
-
-        if(count > 0){
-            int needed = list->count + count;
-            
-            if(list->capacity < needed){
-                int oldCapacity = list->capacity;
-                int newCapacity = oldCapacity;
-                
-                while(newCapacity < needed){
-                    newCapacity = GROW_CAPACITY(newCapacity);
-                }
-                
-                list->items = (Value*)reallocate(vm, list->items, 
-                    sizeof(Value) * oldCapacity, 
-                    sizeof(Value) * newCapacity);
-                list->capacity = newCapacity;
-            }
-
-            for(int k = 0; k < count; k++){
-                list->items[list->count++] = R(startReg + k);
-            }
-        }
+        appendListValues(vm, AS_LIST(listVal), &R(startReg), count);
     } DISPATCH();
 
     DO_OP_FILL_LIST:
@@ -1408,21 +1361,11 @@ static InterpreterStatus run(VM* vm){
             return VM_RUNTIME_ERROR;
         }
 
-        ObjectList* list = newList(vm);
-
-        push(vm, OBJECT_VAL(list)); // in case of GC during allocation
-        
-        if(count > 0){
-            list->items = (Value*)reallocate(vm, NULL, 0, sizeof(Value) * count);
-            list->capacity = count;
-            list->count = count;
-            
-            for(int k = 0; k < count; k++){
-                list->items[k] = item;
-            }
+        ObjectList* list = newList(vm, count);
+        for(int k = 0; k < count; k++){
+            list->items[k] = item;
         }
-        pop(vm); // pop list after initialization
-        
+        list->count = count;
         R(a) = OBJECT_VAL(list);
     } DISPATCH();
 
@@ -1539,41 +1482,32 @@ static InterpreterStatus run(VM* vm){
             ObjectString* str = AS_STRING(receiver);
             if(count <= 0){
                 R(a) = OBJECT_VAL(copyString(vm, "", 0));
+            }else if(step == 1){
+                R(a) = OBJECT_VAL(copyStringRaw(vm, str->chars + start, count));
             }else{
-                char* chars = (char*)reallocate(vm, NULL, 0, count + 1);
-                int destIdx = 0;
+                ObjectString* result = newStringRaw(vm, count);
                 int current = start;
-                
                 for(int k = 0; k < count; k++){
-                    chars[destIdx++] = str->chars[current];
+                    result->chars[k] = str->chars[current];
                     current += step;
                 }
-                chars[count] = '\0';
-                R(a) = OBJECT_VAL(takeStringRaw(vm, chars, count));
+                R(a) = OBJECT_VAL(result);
             }
         }else{
             // List
             ObjectList* list = AS_LIST(receiver);
-            ObjectList* newListObj = newList(vm);
-
-            push(vm, OBJECT_VAL(newListObj)); // in case of GC during allocation
-            
-            if(count > 0){
-                newListObj->items = (Value*)reallocate(vm, NULL, 0, sizeof(Value) * count);
-                newListObj->capacity = count;
-                newListObj->count = count;
-                
-                int destIdx = 0;
+            ObjectList* result = newList(vm, count);
+            if(step == 1){
+                if(count > 0) memcpy(result->items, list->items + start, sizeof(Value) * count);
+            }else{
                 int current = start;
-                
                 for(int k = 0; k < count; k++){
-                    newListObj->items[destIdx++] = list->items[current];
+                    result->items[k] = list->items[current];
                     current += step;
                 }
             }
-            pop(vm); // pop newListObj after initialization
-
-            R(a) = OBJECT_VAL(newListObj);
+            result->count = count;
+            R(a) = OBJECT_VAL(result);
         }
 
     } DISPATCH();

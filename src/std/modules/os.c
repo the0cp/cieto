@@ -156,7 +156,7 @@ static void defineArgv(VM* vm, ObjectModule* module){
     ObjectString* argvKey = copyString(vm, "argv", 4);
     push(vm, OBJECT_VAL(argvKey));
 
-    ObjectList* argvList = newList(vm);
+    ObjectList* argvList = newList(vm, vm->argc);
     push(vm, OBJECT_VAL(argvList));
 
     for(int i = 0; i < vm->argc; i++){

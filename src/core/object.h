@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "chunk.h"
 #include "hashtable.h"
@@ -87,7 +88,7 @@ typedef struct Object{
 typedef struct ObjectString{
     Object obj;
     size_t length;
-    uint64_t hash;
+    uint64_t hash;  // Computed on demand for non-interned strings.
     char chars[];   // Flexible array member
 }ObjectString;
 
@@ -96,8 +97,9 @@ ObjectString* copyString(VM* vm, const char* chars, int len);
 ObjectString* adoptString(VM* vm, ObjectString* buffer, int len);
 ObjectString* takeString(VM* vm, char* chars, int length);
 
+// Fill chars[0..len) before publishing the string or allocating again.
+ObjectString* newStringRaw(VM* vm, int len);
 ObjectString* copyStringRaw(VM* vm, const char* chars, int len);
-ObjectString* takeStringRaw(VM* vm, char* chars, int length);
 ObjectString* concatStringsRaw(VM* vm, const Value* parts, int count);
 
 typedef struct ObjectStringBuilder{
@@ -116,8 +118,22 @@ typedef struct ObjectList{
     Value* items;
 }ObjectList;
 
-ObjectList* newList(VM* vm);
-void appendToList(VM* vm, ObjectList* list, Value value);
+ObjectList* newList(VM* vm, int capacity);
+void growList(VM* vm, ObjectList* list, int extra);
+
+static inline void appendListValues(VM* vm, ObjectList* list, const Value* values, int count){
+    if(count > list->capacity - list->count) growList(vm, list, count);
+    if(count == 1){
+        list->items[list->count++] = values[0];
+    }else if(count > 0){
+        memcpy(list->items + list->count, values, sizeof(Value) * count);
+        list->count += count;
+    }
+}
+
+static inline void appendToList(VM* vm, ObjectList* list, Value value){
+    appendListValues(vm, list, &value, 1);
+}
 
 typedef struct ObjectMap{
     Object obj;

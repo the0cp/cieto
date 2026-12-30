@@ -154,12 +154,8 @@ static CieStatus toInternalValue(
                 return setApiError(vm, CIE_STATUS_INVALID_ARGUMENT, "Invalid argv count or array.");
             }
 
-            ObjectList* list = newList(vm);
+            ObjectList* list = newList(vm, count);
             push(vm, OBJECT_VAL(list));
-            if(count > 0){
-                list->items = GROW_ARRAY(vm, Value, NULL, 0, count);
-                list->capacity = count;
-            }
             for(int i = 0; i < count; i++){
                 const char* text = values[i];
                 size_t len = text != NULL ? strlen(text) : 0;

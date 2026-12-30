@@ -9,9 +9,7 @@ Value list_push(VM* vm, int argCount, Value* args){
     }
 
     ObjectList* list = AS_LIST(receiver);
-    for(int i = 0; i < argCount; i++){
-        appendToList(vm, list, args[i]);
-    }
+    appendListValues(vm, list, args, argCount);
     return NUM_VAL(list->count);
 }
 

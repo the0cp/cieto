@@ -12,10 +12,15 @@ func testConcatenation() {
     assert.eq("value=" + 42, "value=42", "String concatenation converts the right operand");
     assert.eq(42 + "!", "42!", "String concatenation converts the left operand");
     assert.eq("" + "", "", "String concatenation handles empty operands");
+    assert.eq("result=" + ["12345"], "result=[\"12345\"]", "List text at a buffer boundary");
+    assert.eq([[1, 2, 3, 4], null] + "!", "[[1, 2, 3, 4], null]!", "Nested list text");
 
     var values = {};
     values[result] = 7;
     assert.eq(values["leftright"], 7, "Concatenated strings retain a valid hash");
+    var other = "LEFTRIGHT".lower();
+    assert.eq(result, other, "Hashing one operand preserves string equality");
+    assert.eq(values[other], 7, "Computed keys find equal computed strings");
 
     var oldThreshold = gc.threshold();
     var growing = "";
@@ -133,6 +138,8 @@ func testFind() {
     assert.eq("hello world".find("world"), 6, "String find existing substring");
     assert.eq("hello world".find("x"), -1, "String find missing substring");
     assert.eq("hello".find(""), 0, "String find empty substring");
+    assert.eq("a\0bc".find("bc"), 2, "Find past a zero byte");
+    assert.eq("    Passed".find("   Passed"), 1, "Find after an overlapping prefix");
 }
 
 func testSplit() {
@@ -151,6 +158,7 @@ func testSplit() {
     assert.eq(chars.size(), 3, "Split empty delimiter size");
     assert.eq(chars[0], "a", "Split empty delimiter first char");
     assert.eq(chars[2], "c", "Split empty delimiter last char");
+    assert.eq("a\0b\0".split("\0"), ["a", "b", ""], "Split on a zero byte");
 }
 
 func testReplace() {
@@ -158,6 +166,7 @@ func testReplace() {
     assert.eq("hello".replace("x", "y"), "hello", "String replace missing substring keeps original value");
     assert.eq("hello".replace("", "x"), "hello", "String replace empty old string keeps original value");
     assert.eq("aaaa".replace("aa", "b"), "bb", "String replace non-overlapping matches");
+    assert.eq("a\0ba\0b".replace("\0b", "x\0y"), "ax\0yax\0y", "Replace binary substrings");
 }
 
 testConcatenation();

@@ -21,13 +21,19 @@ void initHashTable(HashTable* table){
     table->version = 1;
 }
 
+// Keep GCC from duplicating the full XXH3 path in each table probe loop.
+__attribute__((noinline))
 uint64_t hashString(const char* key, int len, uint64_t seed){
     return XXH3_64bits_withSeed(key, (size_t)len, seed);
 }
 
 static uint64_t hashValue(Value value, uint64_t seed){
     if(IS_STRING(value)){
-        return AS_STRING(value)->hash;
+        ObjectString* str = AS_STRING(value);
+        if(str->hash == 0){
+            str->hash = hashString(str->chars, (int)str->length, seed);
+        }
+        return str->hash;
     }
     if(IS_NUM(value)){
         double num = AS_NUM(value);
