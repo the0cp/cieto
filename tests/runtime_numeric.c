@@ -42,7 +42,8 @@ static bool expectNumber(CieVM* vm, double left, double right, double expected){
        )){
         return false;
     }
-    return result.type == CIE_VALUE_NUMBER && result.as.number == expected;
+    return result.type == CIE_VALUE_NUMBER && result.as.number == expected &&
+           (expected != 0.0 || !!signbit(result.as.number) == !!signbit(expected));
 }
 
 static bool expectEqual(CieVM* vm, CieValue left, CieValue right, bool expected){
@@ -87,6 +88,10 @@ int main(void){
     bool passed =
         expectNumber(vm, -5.0, 7.0, -5.0) &&
         expectNumber(vm, 5.0, -7.0, 5.0) &&
+        expectNumber(vm, -0.0, INFINITY, -0.0) &&
+        expectNumber(vm, -3.0, 3.0, -0.0) &&
+        expectNumber(vm, -5.5, -3.0, -2.5) &&
+        expectNumber(vm, 6.0, -3.0, 0.0) &&
         expectNumber(vm, -8.0, 3.0, -2.0) &&
         expectNumber(vm, 5.5, 2.0, 1.5) &&
         expectNumber(vm, 5.0, INFINITY, 5.0) &&
@@ -99,19 +104,6 @@ int main(void){
         expectZeroArgBool(vm, "listsDiffer", false);
 
     CieValue result;
-    if(passed && callBinary(
-           vm,
-           "mod",
-           cie_value_number(-0.0),
-           cie_value_number(INFINITY),
-           &result
-       )){
-        passed = result.type == CIE_VALUE_NUMBER &&
-                 result.as.number == 0.0 && signbit(result.as.number);
-    }else{
-        passed = false;
-    }
-
     if(passed && callBinary(
            vm,
            "mod",

@@ -1056,9 +1056,16 @@ static InterpreterStatus run(VM* vm){
             return VM_RUNTIME_ERROR;
         }
         double dividend = AS_NUM(b);
-        double result = fabs(dividend) < fabs(divisor)
-            ? dividend
-            : fmod(dividend, divisor);
+        double result;
+        if(fabs(dividend) < fabs(divisor)){
+            result = dividend;
+        }else{
+            // For a quotient of magnitude one, subtraction is exact. Keep the sign of zero.
+            double difference = fabs(dividend) - fabs(divisor);
+            result = difference < fabs(divisor)
+                ? copysign(difference, dividend)
+                : fmod(dividend, divisor);
+        }
         R(GET_ARG_A(instruction)) = NUM_VAL(result);
     } DISPATCH();
 
