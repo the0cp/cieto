@@ -46,7 +46,7 @@ jobs:
       - name: Create ZIP package
         working-directory: package
         run: |
-          cmake -E tar cf ../${{ matrix.package }}.zip cieto
+          cmake -E tar cf ../${{ matrix.package }}.zip --format=zip cieto
           cmake -E tar tf ../${{ matrix.package }}.zip
 
       - name: Generate SHA256 checksum

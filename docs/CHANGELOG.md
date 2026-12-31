@@ -2,7 +2,7 @@
 
 This file records user-visible changes to Cieto.
 
-## Unreleased
+## 0.6.0 - 2026-12-31
 
 ### Added
 
@@ -18,6 +18,12 @@ This file records user-visible changes to Cieto.
 
 ### Changed
 
+- Small pre-sized Lists share one allocation with their elements. Empty Lists still allocate storage on the first push.
+- String concatenation writes directly into the result. A multi-value `List.push()` grows the buffer at most once.
+- The VM keeps the first registers next to its state, so short scripts touch fewer memory pages.
+- The collector clears marks during sweeping and skips callback dispatch on allocation.
+- The `%` operator uses one subtraction when the divisor fits exactly once.
+- The MinGW CLI runs without a separate `libwinpthread-1.dll`.
 - C calls prepare arguments directly on the VM stack.
 - Process capture reads larger blocks on POSIX and Windows.
 - `BUILD_TESTING=OFF` skips tests and examples by default. Build individual examples with the `cieto_embed_*` targets.
@@ -29,6 +35,7 @@ This file records user-visible changes to Cieto.
 
 ### Fixed
 
+- String `find()`, `split()` and `replace()` handle embedded NUL bytes.
 - Cieto rejects source files containing a NUL byte before executing any code.
 - On POSIX, interrupting a timed command cleans up its process group. A closed stderr reader no longer hides launch failures.
 - Imports in functions bind the correct local. Failed initializers stay failed, and `./gc` no longer shares a cache entry with the built-in `gc`.

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(Cieto VERSION 0.5.0 LANGUAGES C)
+project(Cieto VERSION 0.6.0 LANGUAGES C)
 
 include(GNUInstallDirs)
 
@@ -90,6 +90,11 @@ target_link_libraries(cieto
     PRIVATE
         libcieto
 )
+
+if(MINGW)
+    # The standalone CLI must run without MinGW's libwinpthread-1.dll.
+    target_link_options(cieto PRIVATE -static)
+endif()
 
 if(NOT WIN32)
     add_library(linenoise_lib STATIC
