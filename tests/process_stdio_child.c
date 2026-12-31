@@ -77,16 +77,27 @@ int main(int argc, char** argv){
         Sleep(5000);
         return 0;
 #else
+        // Leave the process group before the parent exits and Cieto cleans it up.
+        int ready[2];
+        if(pipe(ready) != 0){
+            return 1;
+        }
         pid_t child = fork();
         if(child < 0){
             return 1;
         }
         if(child == 0){
-            setsid();
+            close(ready[0]);
+            if(setsid() < 0 || write(ready[1], "1", 1) != 1){
+                _exit(1);
+            }
+            close(ready[1]);
             sleep(5);
             _exit(0);
         }
-        return 0;
+        close(ready[1]);
+        char byte;
+        return read(ready[0], &byte, 1) == 1 ? 0 : 1;
 #endif
     }
     if(strcmp(mode, "write") == 0){
