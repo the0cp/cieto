@@ -38,6 +38,12 @@ static int runTest(CieVM* vm){
     CHECK(echoed.type == CIE_VALUE_NUMBER && isnan(echoed.as.number));
     CHECK(result.type == CIE_VALUE_NUMBER && isnan(result.as.number));
 
+    // Arithmetic quiets this signaling NaN, which used to turn the result into null.
+    bits = UINT64_C(0x7ff4000000000001);
+    memcpy(&number, &bits, sizeof(number));
+    CHECK_STATUS(cie_vm_call(vm, "add", CIE_ARGS(cie_num(number), cie_num(1)), &result), CIE_STATUS_OK);
+    CHECK(result.type == CIE_VALUE_NUMBER && isnan(result.as.number));
+
     const char stringBytes[] = {'C', 'i', 'e', '\0', 't', 'o'};
     CieValue stringArg = cie_value_string(stringBytes, sizeof(stringBytes));
     CieValue stringResult;

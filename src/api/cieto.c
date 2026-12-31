@@ -108,10 +108,9 @@ static bool validString(CieString string){
     return string.length <= INT_MAX && (string.data != NULL || string.length == 0);
 }
 
-// Some host NaN payloads overlap the VM's object and scalar tags.
+// A host NaN can overlap a VM tag either now or after arithmetic quiets it.
 static Value hostNumber(double number){
-    Value value = NUM_VAL(number);
-    return IS_NUM(value) ? value : NUM_VAL(NAN);
+    return NUM_VAL(isnan(number) ? NAN : number);
 }
 
 static CieStatus toInternalValue(
