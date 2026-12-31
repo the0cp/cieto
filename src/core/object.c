@@ -113,17 +113,21 @@ ObjectStringBuilder* newStringBuilder(VM* vm){
 }
 
 ObjectList* newList(VM* vm, int capacity){
-    ObjectList* list = (ObjectList*)reallocate(vm, NULL, 0, sizeof(ObjectList));
+    // A growing list cannot release inline storage, so keep large buffers separate.
+    uint8_t slots = capacity > 0 && capacity <= UINT8_MAX ? (uint8_t)capacity : 0;
+    size_t bytes = sizeof(ObjectList) + slots * sizeof(Value);
+    ObjectList* list = reallocate(vm, NULL, 0, bytes);
     list->obj.type = OBJECT_LIST;
     list->obj.isMarked = false;
+    list->obj.inlineSlots = slots;
     list->count = 0;
-    list->capacity = 0;
-    list->items = NULL;
+    list->capacity = slots;
+    list->items = slots ? list->storage : NULL;
 
     list->obj.next = vm->objects;
     vm->objects = (Object*)list;
 
-    if(capacity > 0){
+    if(capacity > slots){
         push(vm, OBJECT_VAL(list));
         list->items = GROW_ARRAY(vm, Value, NULL, 0, capacity);
         list->capacity = capacity;
@@ -139,7 +143,13 @@ void growList(VM* vm, ObjectList* list, int extra){
     if(capacity > INT_MAX || capacity > SIZE_MAX / sizeof(Value)){
         raiseVMError(vm, VM_RUNTIME_ERROR, "List is too large.");
     }
-    list->items = GROW_ARRAY(vm, Value, list->items, list->capacity, capacity);
+    if(list->items == list->storage){
+        Value* items = GROW_ARRAY(vm, Value, NULL, 0, capacity);
+        memcpy(items, list->items, list->count * sizeof(Value));
+        list->items = items;
+    }else{
+        list->items = GROW_ARRAY(vm, Value, list->items, list->capacity, capacity);
+    }
     list->capacity = (int)capacity;
 }
 
@@ -371,8 +381,10 @@ void freeObject(VM* vm, Object* object){
         }
         case OBJECT_LIST:{
             ObjectList* list = (ObjectList*)object;
-            reallocate(vm, list->items, sizeof(Value) * list->capacity, 0);
-            reallocate(vm, object, sizeof(ObjectList), 0);
+            if(list->items != list->storage){
+                FREE_ARRAY(vm, Value, list->items, list->capacity);
+            }
+            reallocate(vm, object, sizeof(ObjectList) + object->inlineSlots * sizeof(Value), 0);
             break;
         }
         case OBJECT_MAP:{

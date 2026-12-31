@@ -30,6 +30,11 @@ assert.eq(nested[1], 5, "Prepared calls survive nested script frames");
 var filled = [0; 5];
 assert.eq(filled.size(), 5, "List bulk initialization size");
 assert.eq(filled[4], 0, "List bulk initialization value");
+for (var n = 255; n <= 256; n++) {
+    var xs = [n; n];
+    xs.push(1, 2);
+    assert.eq(xs[-3:], [n, 1, 2], "Growth preserves filled values and appended items");
+}
 
 # Map Operations
 var dict = { 

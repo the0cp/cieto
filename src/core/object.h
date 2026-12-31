@@ -82,6 +82,7 @@ typedef enum{
 typedef struct Object{
     ObjectType type;
     bool isMarked;
+    uint8_t inlineSlots;  // Lists keep their original storage size here even after growing.
     struct Object* next;
 }Object;
 
@@ -116,6 +117,7 @@ typedef struct ObjectList{
     int count;
     int capacity;
     Value* items;
+    Value storage[];
 }ObjectList;
 
 ObjectList* newList(VM* vm, int capacity);
