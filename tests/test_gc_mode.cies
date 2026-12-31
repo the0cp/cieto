@@ -12,6 +12,7 @@ assert.eq(gc.threshold(), 1024 * 1024, "set gc threshold");
 
 var s = gc.stats();
 assert.eq(s["mode"], "manual", "gc.stats mode field");
+assert.eq(s["policy"], "manual", "gc.stats policy follows mode");
 assert.ok(s["bytes"] >= 0, "gc.stats bytes field");
 assert.ok(s["next"] >= 0, "gc.stats next field");
 assert.ok(s["threshold"] == 1024 * 1024, "gc.stats threshold field");

@@ -13,7 +13,6 @@
 #include "mem.h"
 #include "registry.h"
 #include "module_loader.h"
-#include "gc_policy.h"
 
 #ifdef DEBUG_TRACE
 #include "debug.h"
@@ -148,7 +147,12 @@ bool initVM(VM* vm, int argc, const char* argv[]){
     vm->importCount = 0;
     vm->curGlobal = &vm->globals;
 
-    initGC(vm);
+    vm->bytesAllocated = 0;
+    vm->gcThreshold = 10 * 1024 * 1024;
+    vm->nextGC = vm->gcThreshold;
+    vm->gcMode = GC_MODE_AUTO;
+    vm->gcRunning = false;
+    vm->gcStats = (GCStats){0};
 
     vm->compiler = NULL;
     vm->initString = NULL;
@@ -198,8 +202,6 @@ void freeVM(VM* vm){
     vm->pendingInvokeCnt = 0;
     vm->pendingInvokeCapacity = 0;
     freeObjects(vm);
-
-    shutdownGC(vm);
 }
 
 void push(VM* vm, Value value){

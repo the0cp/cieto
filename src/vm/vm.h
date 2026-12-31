@@ -4,7 +4,6 @@
 #include "hashtable.h"
 #include "object.h"
 #include "instruction.h"
-#include "gc_types.h"
 #include "global_env.h"
 #include "writer.h"
 
@@ -14,7 +13,6 @@
 typedef struct Chunk Chunk;
 typedef struct Object Object;
 typedef struct Compiler Compiler;
-typedef struct GCPolicy GCPolicy;
 
 typedef enum{
     VM_OK,
@@ -56,6 +54,12 @@ typedef struct CieHandle{
     struct CieHandle* next;
 }CieHandle;
 
+typedef enum{
+    GC_MODE_AUTO,
+    GC_MODE_MANUAL,
+    GC_MODE_OFF
+}GCMode;
+
 typedef struct GCStats{
     size_t count;
     size_t bytesBefore;
@@ -70,7 +74,6 @@ typedef struct GCStats{
 }GCStats;
 
 typedef struct VM{
-    Value stack[STACK_MAX];  // Stack for values
     Value* stackTop;         // for alloc new CallFrame
     HashTable strings;
 
@@ -97,7 +100,6 @@ typedef struct VM{
     size_t gcThreshold;
 
     GCMode gcMode;
-    const GCPolicy* gcPolicy;
     bool gcRunning;
     GCStats gcStats;
 
@@ -130,6 +132,9 @@ typedef struct VM{
 
     Writer output;
     Writer errOutput;
+
+    // Keep the first registers next to the VM state without moving live values.
+    Value stack[STACK_MAX];
 }VM;
 
 bool initVM(VM* vm, int argc, const char* argv[]);

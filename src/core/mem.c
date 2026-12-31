@@ -4,10 +4,8 @@
 
 #include "mem.h"
 #include "compiler.h"
-#include "gc_policy.h"
 
 #define GC_HEAP_GROW_FACTOR 2
-// #define GC_MIN_THRESHOLD 1024 * 1024 * 10
 
 static void markRoots(VM* vm);
 static void sweep(VM* vm);
@@ -18,13 +16,12 @@ static double nowMs(void){
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
 }
 
-bool gcMarkSweep(VM* vm, GCReason reason){
-    (void)reason;
-
-    if(vm->bytesAllocated == 0){
+bool collectGarbage(VM* vm){
+    if(vm->gcMode == GC_MODE_OFF || vm->gcRunning || vm->bytesAllocated == 0){
         return false;
     }
 
+    vm->gcRunning = true;
     double startMs = nowMs();
 
 #ifdef DEBUG_LOG_GC
@@ -79,11 +76,8 @@ bool gcMarkSweep(VM* vm, GCReason reason){
     printf("-- gc end --\n");
 #endif
 
+    vm->gcRunning = false;
     return true;
-}
-
-void collectGarbage(VM* vm){
-    (void)gcCollect(vm, GC_REASON_MANUAL);
 }
 
 static void traceRef(VM* vm, Object* object){
@@ -241,7 +235,14 @@ static void sweep(VM* vm){
 void* reallocate(VM* vm, void* ptr, size_t oldSize, size_t newSize){
     if(newSize > oldSize){
         vm->bytesAllocated += newSize - oldSize;
-        gcOnAlloc(vm, ptr, oldSize, newSize);
+#ifdef DEBUG_STRESS_GC
+        bool shouldCollect = true;
+#else
+        bool shouldCollect = vm->bytesAllocated > vm->nextGC;
+#endif
+        if(shouldCollect && vm->gcMode == GC_MODE_AUTO){
+            collectGarbage(vm);
+        }
     }else{
         vm->bytesAllocated -= oldSize - newSize;
     }

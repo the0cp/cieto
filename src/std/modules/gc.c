@@ -5,12 +5,17 @@
 #include "value.h"
 #include "vm.h"
 #include "mem.h"
-#include "gc_policy.h"
 #include "gc.h"
+
+static const char* const modeNames[] = {
+    [GC_MODE_AUTO] = "auto",
+    [GC_MODE_MANUAL] = "manual",
+    [GC_MODE_OFF] = "off"
+};
 
 static Value gc_mode(VM* vm, int argCount, Value* args){
     if(argCount == 0){
-        const char* modeStr = gcModeName(vm->gcMode);
+        const char* modeStr = modeNames[vm->gcMode];
         return OBJECT_VAL(copyString(vm, modeStr, (int)strlen(modeStr)));
     }
 
@@ -19,16 +24,16 @@ static Value gc_mode(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    GCMode mode;
     const char* modeStr = AS_CSTRING(args[0]);
-
-    if(!gcModeFromString(modeStr, &mode)){
-        runtimeError(vm, "Invalid GC mode: %s. Valid modes are 'auto', 'manual', 'off'.\n", modeStr);
-        return NULL_VAL;
+    for(size_t i = 0; i < sizeof(modeNames) / sizeof(modeNames[0]); i++){
+        if(strcmp(modeStr, modeNames[i]) == 0){
+            vm->gcMode = (GCMode)i;
+            return args[0];
+        }
     }
 
-    gcSetMode(vm, mode);
-    return args[0];
+    runtimeError(vm, "Invalid GC mode: %s. Valid modes are 'auto', 'manual', 'off'.\n", modeStr);
+    return NULL_VAL;
 }
 
 static Value gc_collect(VM* vm, int argCount, Value* args){
@@ -37,7 +42,7 @@ static Value gc_collect(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    return BOOL_VAL(gcCollect(vm, GC_REASON_MANUAL));
+    return BOOL_VAL(collectGarbage(vm));
 }
 
 static Value gc_threshold(VM* vm, int argCount, Value* args){
@@ -82,7 +87,7 @@ static Value gc_stats(VM* vm, int argCount, Value* args){
     ObjectMap* statsMap = newMap(vm);
     push(vm, OBJECT_VAL(statsMap));
 
-    const char* modeName = gcModeName(vm->gcMode);
+    const char* modeName = modeNames[vm->gcMode];
     ObjectString* modeStr = copyString(vm, modeName, (int)strlen(modeName));
 
     mapCString(vm, statsMap, "mode", OBJECT_VAL(modeStr));
@@ -91,12 +96,7 @@ static Value gc_stats(VM* vm, int argCount, Value* args){
     mapCString(vm, statsMap, "threshold", NUM_VAL((double)vm->gcThreshold));
     mapCString(vm, statsMap, "objects", NUM_VAL((double)countObjects(vm)));
     mapCString(vm, statsMap, "running", BOOL_VAL(vm->gcRunning));
-    mapCString(vm, statsMap, "policy",
-        OBJECT_VAL(copyString(vm,
-            vm->gcPolicy != NULL ? vm->gcPolicy->name : "none",
-            (int)strlen(vm->gcPolicy != NULL ? vm->gcPolicy->name : "none")
-        ))
-    );
+    mapCString(vm, statsMap, "policy", OBJECT_VAL(modeStr));
 
     mapCString(vm, statsMap, "gc_count", NUM_VAL((double)vm->gcStats.count));
     mapCString(vm, statsMap, "gc_total_ms", NUM_VAL(vm->gcStats.totalMs));

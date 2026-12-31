@@ -17,7 +17,7 @@
 void markObject(VM* vm, Object* object);
 void markValue(VM* vm, Value value);
 void markArray(VM* vm, ValueArray* array);
-void collectGarbage(VM* vm);
+bool collectGarbage(VM* vm);
 
 void* reallocate(VM* vm, void* ptr, size_t oldSize, size_t newSize);
 
