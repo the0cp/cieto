@@ -33,7 +33,8 @@ typedef struct{
 typedef struct{
     int start;
     int scopeDepth;
-    int breakJump[LOOP_MAX];
+    int breakJump;
+    int continueJump;
     int breakCnt;
 }Loop;
 

@@ -26,9 +26,18 @@ func diagnostic(text, file, line, column) {
     assert.ok(item["message"].len() > 0, "include a diagnostic message");
 }
 
+fs.write(script, "import \"io\"; io.eprint(io.stdin.readLine()); for (var line : io.stdin) print(line);");
+var ctrlZ = json.decode("\"\\u001a\"");
+var filter = process.run([cieto, "--unbuffered", "run", script], {stdin = "log\r\n\none\0two\n" + ctrlZ + "last", timeout = 5});
+assert.eq(filter["code"], 0, "filter reads stdin to EOF");
+assert.eq(filter["stdout"].replace("\r\n", "\n"), "\none\0two\n" + ctrlZ + "last\n", "Keep empty lines, zero bytes and Ctrl-Z");
+assert.eq(filter["stderr"].trim(), "log", "io.eprint writes only to stderr");
+invoke([cieto, "--unbuffered", "--check", script], 64);
+invoke([cieto, "--dump", "--unbuffered", script], 64);
+
 fs.write(script, "import \"os\"; import \"fs\"; import \"json\";\n"
                + "fs.write(os.argv[0] + \".ran\", json.encode(os.argv));\n");
-for (var argv : [[cieto, script, "--check", "--json"], [cieto, "run", script, "--check", "--json"]]) {
+for (var argv : [[cieto, script, "--check", "--json"], [cieto, "run", "--unbuffered", script, "--check", "--json"]]) {
     invoke(argv, 0);
     assert.eq(json.decode(fs.read(marker)), [script, "--check", "--json"], "preserve script arguments");
     fs.remove(marker);

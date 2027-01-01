@@ -2,6 +2,28 @@
 
 This file records user-visible changes to Cieto.
 
+## Unreleased
+
+### Added
+
+- `io.stdin` reads standard input as a file. `io.eprint(value)` writes to stderr.
+- `cieto --unbuffered` sends stdout to the next command without waiting for the buffer to fill.
+- `json.tryDecode(text)` returns a value or a parse error with a byte offset, so a script can continue reading.
+
+### Changed
+
+- JSON integers up to 15 digits skip the floating-point parser.
+- A `for` loop without an increment jumps straight back to its condition.
+- On Windows, `fs.open` preserves bytes in the default mode, `r`, `w`, `a` and their `+` variants. Use `rt` or `wt` for Windows text conversion.
+
+### Fixed
+
+- `break` exits the innermost `while` loop. Finished loops no longer count towards the nesting limit.
+- Leaving an inner loop keeps captured variables in the outer loop live.
+- File iteration, `readLine()` and `fs.rlines()` keep long lines intact and preserve embedded NUL and carriage return bytes. They strip only LF and CRLF line endings.
+- Passing `NULL` to `cie_vm_set_output` restores stdout for the entire printed value.
+- The CLI reports failed writes to stdout when a script has an output stream.
+
 ## 0.6.0 - 2026-12-31
 
 ### Added

@@ -12,6 +12,7 @@
 #include "compiler.h"
 #include "mem.h"
 #include "registry.h"
+#include "prelude/iter.h"
 #include "module_loader.h"
 
 #ifdef DEBUG_TRACE
@@ -51,46 +52,13 @@ static int normalizeSystemStatus(int status){
 }
 #endif
 
-static void defaultOWrite(const char* text, size_t length, void* userData){
-    (void)userData;
-    fwrite(text, 1, length, stdout);
-}
-
-static void defaultEWrite(const char* text, size_t length, void* userData){
-    (void)userData;
-    fwrite(text, 1, length, stderr);
-}
-
-void vmWrite(VM* vm, const char* text, size_t length){
-    if(vm == NULL || text == NULL || length == 0){
-        return;
-    }
-
-    if(vm->output.write == NULL){
-        defaultOWrite(text, length, NULL);
-        return;
-    }
-
-    writerW(&vm->output, text, length);
-}
-
-void vmWriteCString(VM* vm, const char* text){
-    if(text != NULL){
-        vmWrite(vm, text, strlen(text));
-    }
-}
-
-void vmWriteError(VM* vm, const char* text, size_t length){
+static void vmWriteError(VM* vm, const char* text, size_t length){
     if(vm == NULL || text == NULL || length == 0){
         return;
     }
 
     vm->reportState = DIAG_REPORTING;
-    if(vm->errOutput.write == NULL){
-        defaultEWrite(text, length, NULL);
-    }else{
-        writerW(&vm->errOutput, text, length);
-    }
+    writerW(&vm->errOutput, text, length);
     vm->reportState = DIAG_REPORTED;
 }
 
@@ -169,10 +137,8 @@ bool initVM(VM* vm, int argc, const char* argv[]){
     vm->reportState = DIAG_UNREPORTED;
     vm->lastError[0] = '\0';
 
-    vm->output.write = defaultOWrite;
-    vm->output.userData = NULL;
-    vm->errOutput.write = defaultEWrite;
-    vm->errOutput.userData = NULL;
+    vm->output = fileWriter(stdout);
+    vm->errOutput = fileWriter(stderr);
 
     jmp_buf errorTarget;
     vm->errorTarget = &errorTarget;
@@ -1524,62 +1490,17 @@ static InterpreterStatus run(VM* vm){
     DO_OP_FOREACH:
     {
         int a = GET_ARG_A(instruction);
-        int sBx = GET_ARG_sBx(instruction);
 
-        Value iter = R(a);
+        // The private cursor goes from null to a raw nonnegative index, below all object tags.
         Value state = R(a + 1);
-
-        int index = IS_NUM(state) ? (int)AS_NUM(state) : 0;
-        bool hasNext = false;
-
-        if(IS_LIST(iter)){
-            ObjectList* list = AS_LIST(iter);
-            if(index < list->count){
-                R(a + 2) = list->items[index++];
-                hasNext = true;
-            }
-        }else if(IS_MAP(iter)){
-            Entry* entry;
-            if(tableNextEntry(&AS_MAP(iter)->table, &index, &entry)){
-                R(a + 2) = entry->key;
-                hasNext = true;
-            }
-        }else if(IS_STRING(iter)){
-            ObjectString* string = AS_STRING(iter);
-            if((size_t)index < string->length){
-                char chars[2] = {string->chars[index++], '\0'};
-                R(a + 2) = OBJECT_VAL(copyStringRaw(vm, chars, 1));
-                hasNext = true;
-            }
-        }else if(IS_FILE(iter)){
-            ObjectFile* file = AS_FILE(iter);
-            if(!file->isOpen || file->handle == NULL){
-                runtimeError(vm, "Cannot iterate a closed file.");
-                return VM_RUNTIME_ERROR;
-            }
-
-            char buffer[1024];
-            if(fgets(buffer, sizeof(buffer), file->handle) != NULL){
-                size_t len = strlen(buffer);
-                if(len > 0 && buffer[len - 1] == '\n'){
-                    buffer[--len] = '\0';
-                }
-
-                R(a + 2) = OBJECT_VAL(copyString(vm, buffer, (int)len));
-                index++;
-                hasNext = true;
-            }else if(ferror(file->handle)){
-                runtimeError(vm, "Could not read from file while iterating.");
-                return VM_RUNTIME_ERROR;
-            }
+        int index = IS_NULL(state) ? 0 : (int)state;
+        Value item = advanceIterator(vm, R(a), &index);
+        if(IS_EMPTY(item)){
+            if(vm->hadRuntimeError) return VM_RUNTIME_ERROR;
         }else{
-            runtimeError(vm, "Object is not iterable.");
-            return VM_RUNTIME_ERROR;
-        }
-        R(a + 1) = NUM_VAL(index);
-
-        if(!hasNext){
-            frame->ip += sBx;
+            frame->ip += GET_ARG_sBx(instruction);
+            R(a + 1) = (Value)index;
+            R(a + 2) = item;
         }
     } DISPATCH();
 

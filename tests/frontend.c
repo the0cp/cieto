@@ -398,6 +398,20 @@ static int testCompilerLimits(void){
         failed = 1;
     }
 
+    source = (SourceBuf){0};
+    for(int i = 0; i <= LOOP_MAX; i++){
+        if(!appendSource(&source, "while(false){} ")){
+            freeVM(&vm);
+            return 1;
+        }
+    }
+    if(!compile(&vm, source.data, "loops.cies") ||
+       !compileRejects(&vm, "while(false){} break;", "break.cies", "Cannot use 'break' outside of a loop.") ||
+       !compileRejects(&vm, "while(false){} continue;", "continue.cies", "Cannot use 'continue' outside of a loop.")){
+        fprintf(stderr, "Finished while loops must leave the loop stack.\n");
+        failed = 1;
+    }
+
     freeVM(&vm);
     return failed;
 }

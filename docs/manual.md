@@ -739,6 +739,12 @@ logger.log("Ready");
 
 Core value types such as strings and lists do not require imports; their operations are exposed as built-in object methods.
 
+### io - Standard Input and Error
+
+After `import "io";`, use `for (var line : io.stdin)` to read standard input one line at a time. `io.stdin.readLine()` returns `null` at EOF. Closing `io.stdin` closes the script's view of the stream and leaves the host's input open.
+
+`io.eprint(value)` works like `print(value)` and writes to stderr. Use it for messages that should stay out of a pipeline's output.
+
 ### json - JSON
 
 `json.decode(text)` reads one UTF-8 JSON value. `json.encode(value)` returns a compact JSON string.
@@ -787,6 +793,8 @@ For example, `json.decode("[1,]")` reports an error at byte 3. Comments, trailin
 values are rejected. Encoding a cyclic structure, a non-string key, a non-finite number or an
 unsupported value such as a function also raises a runtime error. A shared list or map can occur
 more than once and is encoded independently each time.
+
+`json.tryDecode(text)` returns `{ok = true, value = ...}` on success, even for JSON `null`. Invalid JSON returns `{ok = false, error = "...", offset = ...}` with the same reason and zero-based byte offset as `json.decode`. Use it when a bad record should leave the script running.
 
 ### fs - File System Modules
 
@@ -1322,6 +1330,10 @@ Available on any List object (e.g., `[1, 2]`).
 
 Available on file objects returned by `fs.open()`.
 
+File iteration, `.readLine()` and `fs.rlines()` remove the final LF or CRLF from each line. They keep empty lines, embedded zero bytes and standalone carriage returns.
+
+On Windows, `fs.open()` preserves bytes in the default mode, `r`, `w`, `a` and their `+` variants. Use `rt` or `wt` for Windows text conversion. The CLI reads redirected stdin in binary mode.
+
 - `.read()`: Reads the rest of the file content. Read failures produce a runtime error.
 
 - `.readLine()`: Reads a single line from the file, or returns `null` at normal EOF. Read failures produce a runtime error.
@@ -1593,6 +1605,8 @@ Run a script:
 cieto path/to/script.cies
 cieto run path/to/script.cies
 ```
+
+Use `cieto --unbuffered script.cies` to send output to the next command immediately, even while the script waits for more input.
 
 Disable compiler optimizations for debugging or test comparison:
 

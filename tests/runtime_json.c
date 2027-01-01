@@ -24,6 +24,7 @@ int main(void){
     const char* source =
         "import \"json\";\n"
         "func decode(s) { return json.decode(s); }\n"
+        "func tryDecode(s) { return json.tryDecode(s); }\n"
         "func encode(x) { return json.encode(x); }\n"
         "func key() { json.encode({1: true}); }\n"
         "func unsupported() { json.encode([decode]); }\n"
@@ -75,6 +76,7 @@ int main(void){
     failed += expectError(vm, "encode", &input, "finite number");
     input = cie_value_null();
     failed += expectError(vm, "decode", &input, "expects one string");
+    failed += expectError(vm, "tryDecode", &input, "expects one string");
     failed += expectError(vm, "arity", NULL, "expects one value");
     failed += expectError(vm, "key", NULL, "map keys must be strings");
     failed += expectError(vm, "unsupported", NULL, "unsupported value");

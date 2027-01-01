@@ -44,10 +44,34 @@ static void reportFileError(VM* vm, const char* action, const char* path, int er
     }
 }
 
-// Keep the buffer outside GC until the caller has handled any close error.
+// The caller owns the buffer until it can hand the finished string to the VM.
+static ObjectString* appendChunk(VM* vm, ObjectString* buffer, size_t* capacity,
+                                 const char* chars, size_t count){
+    size_t used = buffer ? buffer->length : 0;
+    if(count > (size_t)INT_MAX - used){
+        free(buffer);
+        runtimeError(vm, "File content is too large to read.");
+        return NULL;
+    }
+    if(!buffer || used + count > *capacity){
+        *capacity *= 2;
+        if(*capacity < used + count) *capacity = used + count;
+        if(*capacity > INT_MAX) *capacity = INT_MAX;
+        ObjectString* next = realloc(buffer, sizeof(*buffer) + *capacity + 1);
+        if(!next){
+            free(buffer);
+            runtimeError(vm, "Could not allocate memory for file content.");
+            return NULL;
+        }
+        buffer = next;
+    }
+    memcpy(buffer->chars + used, chars, count);
+    buffer->length = used + count;
+    return buffer;
+}
+
 static ObjectString* readRemainingFile(VM* vm, FILE* file){
     size_t capacity = 0;
-    size_t used = 0;
     ObjectString* buffer = NULL;
     char chunk[4096];
     for(;;){
@@ -59,30 +83,9 @@ static ObjectString* readRemainingFile(VM* vm, FILE* file){
             reportFileError(vm, "Could not read file", NULL, errorCode);
             return NULL;
         }
-        if(n > (size_t)INT_MAX - used){
-            free(buffer);
-            runtimeError(vm, "File content is too large to read.");
-            return NULL;
-        }
-
-        if(!buffer || used + n > capacity){
-            capacity *= 2;
-            if(capacity < used + n) capacity = used + n;
-            if(capacity > INT_MAX) capacity = INT_MAX;
-            ObjectString* next = realloc(buffer, sizeof(*buffer) + capacity + 1);
-            if(!next){
-                free(buffer);
-                runtimeError(vm, "Could not allocate memory for file content.");
-                return NULL;
-            }
-            buffer = next;
-        }
-        if(n == 0) break;
-        memcpy(buffer->chars + used, chunk, n);
-        used += n;
+        buffer = appendChunk(vm, buffer, &capacity, chunk, n);
+        if(!buffer || n < sizeof(chunk)) return buffer;
     }
-    buffer->length = used;
-    return buffer;
 }
 
 #define GET_FILE(val) \
@@ -91,7 +94,7 @@ static ObjectString* readRemainingFile(VM* vm, FILE* file){
         return NULL_VAL; \
     } \
     ObjectFile* fileObj = AS_FILE(val); \
-    if(!fileObj->isOpen || fileObj->handle == NULL){ \
+    if(fileObj->handle == NULL){ \
         runtimeError(vm, "File is not open.\n"); \
         return NULL_VAL; \
     }
@@ -115,12 +118,8 @@ Value file_close(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    FILE* handle = fileObj->handle;
-    fileObj->isOpen = false;
-    fileObj->handle = NULL;
-
     errno = 0;
-    if(fclose(handle) != 0){
+    if(closeFile(fileObj) != 0){
         reportFileError(vm, "Could not close file", NULL, errno);
     }
     return NULL_VAL;
@@ -128,6 +127,10 @@ Value file_close(VM* vm, int argCount, Value* args){
 
 Value file_write(VM* vm, int argCount, Value* args){
     GET_FILE(args[-1]);
+    if(fileObj->handle == stdin){
+        runtimeError(vm, "Cannot write to standard input.");
+        return NULL_VAL;
+    }
     if(argCount != 1 || !IS_STRING(args[0])){
         runtimeError(vm, "file.write expects a single string argument.\n");
         return NULL_VAL;
@@ -148,6 +151,103 @@ Value file_write(VM* vm, int argCount, Value* args){
     return NULL_VAL;
 }
 
+enum { RECENT_LINES = 128 };
+
+typedef struct{
+    ObjectString* recent[RECENT_LINES];
+    size_t pos, end;
+    char bytes[8 * 1024];
+}LineBatch;
+
+static ObjectString* readLine(VM* vm, FILE* file, LineBatch* batch){
+    char chunk[1024];
+    const char* chars = chunk;
+    const char* lf = NULL;
+    ObjectString* buffer = NULL;
+    size_t capacity = 0, length = 0;
+
+    do{
+        if(batch){
+            // Only rlines owns the stream and may read ahead.
+            if(batch->pos == batch->end){
+                errno = 0;
+                batch->end = fread(batch->bytes, 1, sizeof(batch->bytes), file);
+                batch->pos = 0;
+                if(!batch->end || ferror(file)) break;
+            }
+            chars = batch->bytes + batch->pos;
+            length = batch->end - batch->pos;
+        }else{
+            // The last NUL is the fgets terminator, even when the line contains NULs.
+            memset(chunk, -1, sizeof(chunk));
+            errno = 0;
+            if(!fgets(chunk, sizeof(chunk), file)) break;
+            length = sizeof(chunk) - 1;
+        }
+
+        lf = memchr(chars, '\n', length);
+        if(lf) length = (size_t)(lf - chars);
+        if(batch){
+            batch->pos += length + (lf != NULL);
+        }else if(!lf){
+            while(chunk[length] != '\0') length--;
+        }
+        if(buffer || !lf){
+            buffer = appendChunk(vm, buffer, &capacity, chars, length);
+            if(!buffer) return NULL;
+        }
+    }while(!lf);
+
+    if(!lf && !buffer) return NULL;
+    if(!lf && ferror(file)){
+        int errorCode = errno;
+        free(buffer);
+        errno = errorCode;
+        return NULL;
+    }
+    if(buffer){
+        chars = buffer->chars;
+        length = buffer->length;
+    }
+    if(lf && length && chars[length - 1] == '\r') length--;
+
+    // The rlines result list keeps cached strings alive between reads.
+    ObjectString** slot = NULL;
+    uint64_t hash = 0;
+    if(batch){
+        hash = hashString(chars, (int)length, vm->hash_seed);
+        for(int i = 0; i < 4; i++){
+            slot = &batch->recent[(hash + i) % RECENT_LINES];
+            ObjectString* row = *slot;
+            if(!row) break;
+            if(row->hash == hash && row->length == length && memcmp(row->chars, chars, length) == 0){
+                if(buffer) free(buffer);
+                return row;
+            }
+        }
+    }
+    ObjectString* line = buffer ? adoptStringRaw(vm, buffer, (int)length)
+                                : copyStringRaw(vm, chars, (int)length);
+    if(slot){
+        line->hash = hash;
+        *slot = line;
+    }
+    return line;
+}
+
+Value nextFileLine(VM* vm, ObjectFile* file){
+    if(!file->handle){
+        runtimeError(vm, "Cannot iterate a closed file.");
+        return EMPTY_VAL;
+    }
+    ObjectString* line = readLine(vm, file->handle, NULL);
+    if(!line){
+        if(ferror(file->handle)) runtimeError(vm, "Could not read from file while iterating.");
+        return EMPTY_VAL;
+    }
+    return OBJECT_VAL(line);
+}
+
 Value file_readLine(VM* vm, int argCount, Value* args){
     GET_FILE(args[-1]);
     if(argCount != 0){
@@ -155,41 +255,11 @@ Value file_readLine(VM* vm, int argCount, Value* args){
         return NULL_VAL;
     }
 
-    size_t capacity = 128;
-    size_t length = 0;
-    char* buffer = (char*)reallocate(vm, NULL, 0, capacity);
-    int c;
-    errno = 0;
-    while(true){
-        c = fgetc(fileObj->handle);
-        if(c == EOF || c == '\n'){
-            break;
-        }
-        if(c == '\r')   continue;
-
-        if(length + 1 >= capacity){
-            size_t old = capacity;
-            capacity *= 2;
-            buffer = (char*)reallocate(vm, buffer, old, capacity);
-        }
-        buffer[length++] = (char)c;
+    ObjectString* line = readLine(vm, fileObj->handle, NULL);
+    if(!line && ferror(fileObj->handle)){
+        reportFileError(vm, "Could not read line from file", NULL, errno);
     }
-
-    if(c == EOF && ferror(fileObj->handle)){
-        int errorCode = errno;
-        reallocate(vm, buffer, capacity, 0);
-        reportFileError(vm, "Could not read line from file", NULL, errorCode);
-        return NULL_VAL;
-    }
-
-    if(length == 0 && c == EOF){
-        reallocate(vm, buffer, capacity, 0);
-        return NULL_VAL;
-    }
-
-    ObjectString* lineStr = copyString(vm, buffer, (int)length);
-    reallocate(vm, buffer, capacity, 0);
-    return OBJECT_VAL(lineStr);
+    return line ? OBJECT_VAL(line) : NULL_VAL;
 }
 
 static Value fs_open(VM* vm, int argCount, Value* args){
@@ -200,13 +270,19 @@ static Value fs_open(VM* vm, int argCount, Value* args){
     }
 
     char* path = AS_CSTRING(args[0]);
-    char* mode = "r";
-    if(argCount == 2){
-        mode = AS_CSTRING(args[1]);
+    const char* mode = argCount == 2 ? AS_CSTRING(args[1]) : "r";
+    const char* openMode = mode;
+#ifdef _WIN32
+    // Keep plain read and write modes byte-preserving. Honor an explicit "t" or "b".
+    char binary[4] = {mode[0], 'b', 0, 0};
+    if(mode[0] && (!mode[1] || strcmp(mode + 1, "+") == 0)){
+        binary[2] = mode[1];
+        openMode = binary;
     }
+#endif
 
     errno = 0;
-    FILE* file = fopen(path, mode);
+    FILE* file = fopen(path, openMode);
     if(!file){
         int errorCode = errno;
         if(errorCode != 0){
@@ -253,15 +329,14 @@ static Value fs_readFile(VM* vm, int argCount, Value* args){
 }
 
 static Value fs_readLines(VM* vm, int argCount, Value* args){
-    // read all lines
     if(argCount != 1 || !IS_STRING(args[0])){
-        runtimeError(vm, "fs.rline expects a single string argument.\n");
+        runtimeError(vm, "fs.rlines expects a single string argument.\n");
         return NULL_VAL;
     }
 
     char* path = AS_CSTRING(args[0]);
     errno = 0;
-    FILE* file = fopen(path, "r");
+    FILE* file = fopen(path, "rb");
     if(!file){
         reportFileError(vm, "Could not open file", path, errno);
         return NULL_VAL;
@@ -270,39 +345,21 @@ static Value fs_readLines(VM* vm, int argCount, Value* args){
     ObjectList* list = newList(vm, 0);
     push(vm, OBJECT_VAL(list));
 
-    char line[1024];
-    errno = 0;
-    while(fgets(line, sizeof(line), file)){
-        size_t len = strlen(line);
-        if(len > 0 && line[len - 1] == '\n'){
-            line[len - 1] = '\0';
-            len--;
-        }
-
-        ObjectString* lineStr = copyString(vm, line, (int)len);
-        push(vm, OBJECT_VAL(lineStr));
-        appendToList(vm, list, OBJECT_VAL(lineStr));
+    LineBatch batch = {0};
+    ObjectString* line;
+    while((line = readLine(vm, file, &batch)) != NULL){
+        push(vm, OBJECT_VAL(line));
+        appendToList(vm, list, OBJECT_VAL(line));
         pop(vm);
-    }
-
-    if(ferror(file)){
-        int errorCode = errno;
-        fclose(file);
-        pop(vm);
-        reportFileError(vm, "Could not read file", path, errorCode);
-        return NULL_VAL;
-    }
-
-    errno = 0;
-    if(fclose(file) != 0){
-        int errorCode = errno;
-        pop(vm);
-        reportFileError(vm, "Could not close file after reading", path, errorCode);
-        return NULL_VAL;
     }
 
     pop(vm);
-    return OBJECT_VAL(list);
+    if(ferror(file)) reportFileError(vm, "Could not read file", path, errno);
+    errno = 0;
+    if(fclose(file) != 0 && !vm->hadRuntimeError){
+        reportFileError(vm, "Could not close file after reading", path, errno);
+    }
+    return vm->hadRuntimeError ? NULL_VAL : OBJECT_VAL(list);
 }
 
 static Value writeFile(VM* vm, const char* path, const ObjectString* content, bool append){

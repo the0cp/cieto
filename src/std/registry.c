@@ -17,17 +17,17 @@
 #include "modules/time.h"
 #include "modules/gc.h"
 
-void defineCFunc(VM* vm, GlobalEnv* env, const char* name, CFunc func){
+static void defineValue(VM* vm, GlobalEnv* env, const char* name, Value value){
+    push(vm, value);
     ObjectString* key = copyString(vm, name, (int)strlen(name));
     push(vm, OBJECT_VAL(key));
+    globalSetName(vm, env, key, value);
+    pop(vm);
+    pop(vm);
+}
 
-    ObjectCFunc* cfunc = newCFunc(vm, func);
-    push(vm, OBJECT_VAL(cfunc));
-
-    globalSetName(vm, env, key, OBJECT_VAL(cfunc));
-    
-    pop(vm);    // cfunc
-    pop(vm);    // key
+void defineCFunc(VM* vm, GlobalEnv* env, const char* name, CFunc func){
+    defineValue(vm, env, name, OBJECT_VAL(newCFunc(vm, func)));
 }
 
 void mapCString(VM* vm, ObjectMap* map, const char* key, Value value){
@@ -41,7 +41,31 @@ void mapCString(VM* vm, ObjectMap* map, const char* key, Value value){
     pop(vm);    // value
 }
 
+static Value printLine(Writer* writer, Value value){
+    valueWrite(value, writer);
+    writerW(writer, "\n", 1);
+    return NULL_VAL;
+}
+
+static Value printNative(VM* vm, int argCount, Value* args){
+    if(argCount == 1) return printLine(&vm->output, args[0]);
+    runtimeError(vm, "print expects exactly one argument.");
+    return NULL_VAL;
+}
+
+static Value eprintNative(VM* vm, int argCount, Value* args){
+    if(argCount == 1) return printLine(&vm->errOutput, args[0]);
+    runtimeError(vm, "io.eprint expects exactly one argument.");
+    return NULL_VAL;
+}
+
+static void initIoModule(VM* vm, ObjectModule* module){
+    defineValue(vm, &module->members, "stdin", OBJECT_VAL(newFile(vm, stdin)));
+    defineCFunc(vm, &module->members, "eprint", eprintNative);
+}
+
 static NativeModuleDef nativeModules[] = {
+    {"io", initIoModule},
     {"fs", initFsModule},
     {"json", initJsonModule},
     {"time", initTimeModule},
@@ -184,17 +208,6 @@ CFunc findBuiltinMethod(Value receiver, ObjectString* name){
         return findStringBuilderMethod(name);
     }
     return NULL;
-}
-
-static Value printNative(VM* vm, int argCount, Value* args){
-    if(argCount != 1){
-        runtimeError(vm, "print expects exactly one argument.");
-        return NULL_VAL;
-    }
-
-    valueWrite(args[0], &vm->output);
-    vmWriteCString(vm, "\n");
-    return NULL_VAL;
 }
 
 void registerPrelude(VM* vm, GlobalEnv* env){

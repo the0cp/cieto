@@ -1,8 +1,36 @@
 #include "writer.h"
 
 #include <stdarg.h>
-#include <stdio.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+static void writeToFile(const char* text, size_t length, void* stream){
+    fwrite(text, 1, length, stream);
+}
+
+Writer fileWriter(FILE* stream){
+    return (Writer){writeToFile, stream};
+}
+
+bool flushStdout(void){
+    if(fflush(stdout) == 0 && !ferror(stdout)) return true;
+
+    // A parent can deliberately launch the CLI without a stdout stream.
+#ifdef _WIN32
+    if(_fileno(stdout) < 0) return true;
+#else
+    if(fcntl(STDOUT_FILENO, F_GETFD) == -1 && errno == EBADF) return true;
+#endif
+    fputs("Could not write to stdout.\n", stderr);
+    return false;
+}
 
 void writerW(Writer* writer, const char* text, size_t length){
     if(writer == NULL || writer->write == NULL || text == NULL || length == 0){

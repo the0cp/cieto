@@ -156,9 +156,9 @@ static const char* encodeValue(Encoder* e, Value value, int depth){
 
     append(e->vm, e->out, "{", 1);
     int cursor = 0;
-    Entry* entry;
+    const Entry* entry;
     bool first = true;
-    while(tableNextEntry(&AS_MAP(value)->table, &cursor, &entry)){
+    while((entry = tableNextEntry(&AS_MAP(value)->table, &cursor)) != NULL){
         if(!IS_STRING(entry->key)){
             return "map keys must be strings";
         }
@@ -345,6 +345,7 @@ static const char* readNumber(Decoder* d, Value* value){
     if(*d->cur == '-'){
         d->cur++;
     }
+    const char* digits = d->cur;
     if(*d->cur == '0'){
         d->cur++;
     }else if(!readDigits(d)){
@@ -366,6 +367,14 @@ static const char* readNumber(Decoder* d, Value* value){
         if(!readDigits(d)){
             return "expected exponent digits";
         }
+    }else if(!point && d->cur - digits <= 15){
+        // Every integer with at most 15 decimal digits fits exactly in a double.
+        uint64_t n = 0;
+        while(digits < d->cur){
+            n = n * 10 + (*digits++ - '0');
+        }
+        *value = NUM_VAL(*start == '-' ? -(double)n : (double)n);
+        return NULL;
     }
 
     // Isolate the token when a locale could treat the next comma as a decimal.
@@ -485,35 +494,58 @@ static const char* readValue(Decoder* d, int depth, Value* value){
     return NULL;
 }
 
+static const char* decode(VM* vm, const ObjectString* text, Value* value, size_t* offset){
+    Value* base = vm->stackTop;
+    Decoder d = {vm, text->chars, text->chars + text->length, newStringBuilder(vm)};
+    push(vm, OBJECT_VAL(d.buf));
+    const char* error = readValue(&d, 0, value);
+    if(!error){
+        skipSpace(&d);
+        if(d.cur != d.end) error = "trailing input";
+    }
+
+    // Drop scratch space and any keys/containers left by an incomplete parse.
+    vm->stackTop = base;
+    *offset = (size_t)(d.cur - text->chars);
+    return error;
+}
+
 static Value json_decode(VM* vm, int argCount, Value* args){
     if(argCount != 1 || !IS_STRING(args[0])){
         runtimeError(vm, "json.decode expects one string.");
         return NULL_VAL;
     }
-
-    ObjectString* text = AS_STRING(args[0]);
-    Value* base = vm->stackTop;
-    Decoder d = {vm, text->chars, text->chars + text->length, newStringBuilder(vm)};
-    push(vm, OBJECT_VAL(d.buf));
     Value value;
-    const char* error = readValue(&d, 0, &value);
-    if(!error){
-        skipSpace(&d);
-        if(d.cur != d.end){
-            error = "trailing input";
-        }
-    }
+    size_t offset;
+    const char* error = decode(vm, AS_STRING(args[0]), &value, &offset);
+    if(!error) return value;
+    runtimeError(vm, "json.decode at byte %zu: %s.", offset, error);
+    return NULL_VAL;
+}
 
-    // Drop scratch space and any keys/containers left by an incomplete parse.
-    vm->stackTop = base;
-    if(error){
-        runtimeError(vm, "json.decode at byte %zu: %s.", (size_t)(d.cur - text->chars), error);
+static Value json_tryDecode(VM* vm, int argCount, Value* args){
+    if(argCount != 1 || !IS_STRING(args[0])){
+        runtimeError(vm, "json.tryDecode expects one string.");
         return NULL_VAL;
     }
-    return value;
+    ObjectMap* result = newMap(vm);
+    push(vm, OBJECT_VAL(result));
+    Value value;
+    size_t offset;
+    const char* error = decode(vm, AS_STRING(args[0]), &value, &offset);
+    if(error){
+        mapCString(vm, result, "error", OBJECT_VAL(copyString(vm, error, (int)strlen(error))));
+        mapCString(vm, result, "offset", NUM_VAL((double)offset));
+    }else{
+        // mapCString roots the decoded value before allocating the key.
+        mapCString(vm, result, "value", value);
+    }
+    mapCString(vm, result, "ok", BOOL_VAL(!error));
+    return pop(vm);
 }
 
 void initJsonModule(VM* vm, ObjectModule* module){
     defineCFunc(vm, &module->members, "encode", json_encode);
     defineCFunc(vm, &module->members, "decode", json_decode);
+    defineCFunc(vm, &module->members, "tryDecode", json_tryDecode);
 }

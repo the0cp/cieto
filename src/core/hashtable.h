@@ -26,17 +26,14 @@ bool tableSet(VM* vm, HashTable* table, Value key, Value value);
 bool tableRemove(VM* vm, HashTable* table, Value key);
 bool tableMerge(VM* vm, HashTable* from, HashTable* to);
 
-static inline bool tableNextEntry(HashTable* table, int* cursor, Entry** entry){
+static inline const Entry* tableNextEntry(const HashTable* table, int* cursor){
+    // Skip runs of empty buckets with fewer loop branches during foreach.
+    #pragma GCC unroll 4
     while(*cursor < table->capacity){
-        Entry* candidate = &table->entries[(*cursor)++];
-        if(!IS_EMPTY(candidate->key)){
-            *entry = candidate;
-            return true;
-        }
+        const Entry* entry = &table->entries[(*cursor)++];
+        if(!IS_EMPTY(entry->key)) return entry;
     }
-
-    *entry = NULL;
-    return false;
+    return NULL;
 }
 
 uint64_t hashString(const char* key, int len, uint64_t seed);

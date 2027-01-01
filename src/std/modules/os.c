@@ -149,6 +149,7 @@ static Value os_exit(VM* vm, int argCount, Value* args){
         vm->exitCode = exitCode;
         unwindVM(vm, VM_SCRIPT_EXIT);
     }
+    if(exitCode == EXIT_SUCCESS && !flushStdout()) exitCode = EXIT_FAILURE;
     exit(exitCode);
 }
 

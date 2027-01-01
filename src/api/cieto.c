@@ -340,8 +340,7 @@ void cie_vm_set_output(CieVM* vm, CieWriteFunc func, void* userData){
         return;
     }
 
-    vm->output.write = func;
-    vm->output.userData = userData;
+    vm->output = func ? (Writer){func, userData} : fileWriter(stdout);
 }
 
 void cie_vm_set_error_output(CieVM* vm, CieWriteFunc func, void* userData){
@@ -349,8 +348,7 @@ void cie_vm_set_error_output(CieVM* vm, CieWriteFunc func, void* userData){
         return;
     }
 
-    vm->errOutput.write = func;
-    vm->errOutput.userData = userData;
+    vm->errOutput = func ? (Writer){func, userData} : fileWriter(stderr);
 }
 
 static Value callArgument(const CieCall* call, int index){

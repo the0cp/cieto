@@ -3,8 +3,15 @@ import "gc";
 import "json";
 
 assert.eq(json.decode(" \r\nnull\t"), null, "JSON null is a value");
+var valid = json.tryDecode("null");
+assert.ok(valid["ok"] and valid["value"] == null, "JSON null is a successful decode");
+var invalid = json.tryDecode("[\"中\",]");
+assert.ok(!invalid["ok"] and invalid["offset"] == 7, "Report byte offsets inside a partial array");
+assert.eq(invalid["error"], "expected a value", "Return the parser's reason");
+assert.eq(json.tryDecode("{\"a\":[1]}")["value"]["a"], [1], "Continue after malformed input");
 assert.eq(json.encode(true), "true", "JSON boolean");
 assert.eq(json.decode("-1.25E+2"), -125, "JSON signed exponent");
+assert.eq(json.encode(json.decode("[-0,-999999999999999,1000000000000000]")), "[-0,-999999999999999,1000000000000000]", "Preserve negative zero and integers across the fast path");
 assert.eq(json.encode([null, false, 12, -0.5, [], {}]), "[null,false,12,-0.5,[],{}]", "Compact JSON");
 assert.eq(json.decode("\"\""), "", "Empty string");
 assert.eq(json.decode("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\""), "\"\\/\b\f\n\r\t", "JSON short escapes");

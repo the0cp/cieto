@@ -96,6 +96,7 @@ typedef struct ObjectString{
 ObjectString* copyString(VM* vm, const char* chars, int len);
 // Takes a malloc-owned buffer with space for the header, payload and terminator.
 ObjectString* adoptString(VM* vm, ObjectString* buffer, int len);
+ObjectString* adoptStringRaw(VM* vm, ObjectString* buffer, int len);
 ObjectString* takeString(VM* vm, char* chars, int length);
 
 // Fill chars[0..len) before publishing the string or allocating again.
@@ -256,19 +257,17 @@ ObjectBoundMethod* newBoundMethod(VM* vm, Value receiver, Object* method);
 
 typedef struct ObjectFile{
     Object obj;
-    FILE* handle;
-    char* mode;
-    bool isOpen;
+    FILE* handle; // NULL when closed. The host owns stdin.
 }ObjectFile;
 
 ObjectFile* newFile(VM* vm, FILE* file);
+int closeFile(ObjectFile* file);
 
 typedef struct ObjectIterator{
     Object obj;
     Value receiver;
     Value current;
     int index;
-    bool hasCurrent;
 }ObjectIterator;
 
 ObjectIterator* newIterator(VM* vm, Value receiver);

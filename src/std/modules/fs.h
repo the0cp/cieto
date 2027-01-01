@@ -4,6 +4,7 @@
 #include "vm.h"
 
 void initFsModule(VM* vm, ObjectModule* module);
+Value nextFileLine(VM* vm, ObjectFile* file);
 
 Value file_read(VM* vm, int argCount, Value* args);
 Value file_readLine(VM* vm, int argCount, Value* args);

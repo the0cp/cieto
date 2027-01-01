@@ -2,6 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include "debug.h"
 #include "vm.h"
 #include "repl.h"
@@ -59,6 +64,7 @@ static void printHelp(const char* programName){
     printf("  %s                         Start the REPL\n", programName);
     printf("  %s <file.cies> [args...]    Run a script\n", programName);
     printf("  %s run <file.cies> [args...] Run a script\n", programName);
+    printf("  %s --unbuffered <file.cies> [args...] Write stdout immediately\n", programName);
     printf("  %s --no-opt <file.cies> [args...] Run a script without compiler optimizations\n", programName);
     printf("  %s --check [--json] [--no-opt] <file.cies>... Check scripts without running them\n", programName);
     printf("  %s --dump, -d <file.cies>   Compile and dump bytecode\n", programName);
@@ -92,25 +98,35 @@ int main(int argc, const char* argv[]){
         return 0;
     }
 
-    bool noOpt = strcmp(argv[1], "--no-opt") == 0;
-    int first = noOpt ? 2 : 1;
-    const char* command = first < argc ? argv[first] : "";
-    bool check = strcmp(command, "--check") == 0;
-    bool dump = strcmp(command, "--dump") == 0 || strcmp(command, "-d") == 0;
-    if(check || dump || strcmp(command, "run") == 0){
-        first++;
-    }
-
-    bool json = false;
-    while(first < argc){
-        if(strcmp(argv[first], "--no-opt") == 0){
+    enum { NONE, RUN, CHECK, DUMP } command = NONE;
+    bool noOpt = false, unbuffered = false, json = false;
+    int first = 1;
+    for(; first < argc; first++){
+        const char* arg = argv[first];
+        if(strcmp(arg, "--no-opt") == 0){
             noOpt = true;
-        }else if(check && !json && strcmp(argv[first], "--json") == 0){
+        }else if(strcmp(arg, "--unbuffered") == 0){
+            unbuffered = true;
+        }else if(command == CHECK && !json && strcmp(arg, "--json") == 0){
             json = true;
+        }else if(command != NONE){
+            break;
+        }else if(strcmp(arg, "run") == 0){
+            command = RUN;
+        }else if(strcmp(arg, "--check") == 0){
+            command = CHECK;
+        }else if(strcmp(arg, "--dump") == 0 || strcmp(arg, "-d") == 0){
+            command = DUMP;
         }else{
             break;
         }
-        first++;
+    }
+
+    bool check = command == CHECK;
+    bool dump = command == DUMP;
+    if(unbuffered && (check || dump)){
+        fprintf(stderr, "--unbuffered requires a script to run.\n");
+        return 64;
     }
 
     if(check){
@@ -134,13 +150,25 @@ int main(int argc, const char* argv[]){
     const CompileOpts disabled = {.foldConst = false, .eliminateMoves = false};
     const CompileOpts* opts = noOpt ? &disabled : NULL;
     if(!check && !dump){
+#ifdef _WIN32
+        // Read redirected bytes unchanged. Console input and C hosts keep their own mode.
+        int input = _fileno(stdin);
+        if(input >= 0 && !_isatty(input) && _setmode(input, _O_BINARY) == -1){
+            fprintf(stderr, "Could not set stdin to binary mode.\n");
+            return EXIT_FAILURE;
+        }
+#endif
+        if(unbuffered && setvbuf(stdout, NULL, _IONBF, 0) != 0){
+            fprintf(stderr, "Could not disable stdout buffering.\n");
+            return EXIT_FAILURE;
+        }
         if(!initVM(&vm, argc - first, argv + first)){
             freeVM(&vm);
             return EXIT_FAILURE;
         }
         InterpreterStatus status = runScript(&vm, argv[first], opts);
         freeVM(&vm);
-        return status == VM_OK ? EXIT_SUCCESS : EXIT_FAILURE;
+        return status == VM_OK && flushStdout() ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
     const DiagSink sink = {.emit = writeJsonDiagnostic};

@@ -55,6 +55,10 @@ ObjectString* adoptString(VM* vm, ObjectString* buffer, int len){
     return internString(vm, buffer->chars, len, buffer);
 }
 
+ObjectString* adoptStringRaw(VM* vm, ObjectString* buffer, int len){
+    return allocString(vm, buffer, len, 0);
+}
+
 ObjectString* takeString(VM* vm, char* chars, int length){
     ObjectString* string = copyString(vm, chars, length);
     reallocate(vm, chars, length + 1, 0);
@@ -351,11 +355,17 @@ ObjectFile* newFile(VM* vm, FILE* file){
     fileObj->obj.type = OBJECT_FILE;
     fileObj->obj.isMarked = false;
     fileObj->handle = file;
-    fileObj->isOpen = true;
     
     fileObj->obj.next = vm->objects;
     vm->objects = (Object*)fileObj;
     return fileObj;
+}
+
+int closeFile(ObjectFile* file){
+    FILE* handle = file->handle;
+    file->handle = NULL;
+    if(!handle || handle == stdin) return 0;
+    return fclose(handle);
 }
 
 ObjectIterator* newIterator(VM* vm, Value receiver){
@@ -363,9 +373,8 @@ ObjectIterator* newIterator(VM* vm, Value receiver){
     iterator->obj.type = OBJECT_ITERATOR;
     iterator->obj.isMarked = false;
     iterator->receiver = receiver;
-    iterator->current = NULL_VAL;
+    iterator->current = EMPTY_VAL;
     iterator->index = 0;
-    iterator->hasCurrent = false;
 
     iterator->obj.next = vm->objects;
     vm->objects = (Object*)iterator;
@@ -438,10 +447,7 @@ void freeObject(VM* vm, Object* object){
             break;
         }
         case OBJECT_FILE:{
-            ObjectFile* fileObj = (ObjectFile*)object;
-            if(fileObj->isOpen && fileObj->handle != NULL){
-                fclose(fileObj->handle);
-            }
+            closeFile((ObjectFile*)object);
             reallocate(vm, object, sizeof(ObjectFile), 0);
             break;
         }
@@ -546,7 +552,7 @@ void objectWrite(Value value, Writer* writer){
         }
 
         case OBJECT_FILE:
-            writerWFormat(writer, "<file '%s'>", AS_FILE(value)->isOpen ? "open" : "closed");
+            writerWFormat(writer, "<file '%s'>", AS_FILE(value)->handle ? "open" : "closed");
             break;
 
         case OBJECT_ITERATOR:

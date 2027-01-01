@@ -51,6 +51,35 @@ assert.eq(fileIterator.current(), "third", "File iterator current returns final 
 assert.ok(!fileIterator.advance(), "File iterator returns false only at EOF");
 handle.close();
 
+var longLine = "x";
+for (var i = 0; i < 12; i++) longLine += longLine;
+var lines = [longLine.sub(0, 1023), longLine, "a\0b\rc\r", "", longLine.sub(0, 1022), longLine, "last\r\0"];
+var rest = "\n" + lines[4] + "\r\n" + longLine + "\nlast\r\0";
+var payload = lines[0] + "\n" + longLine + "\r\na\0b\rc\r\r\n" + rest;
+handle = fs.open(fname, "w");
+handle.write(payload);
+handle.close();
+assert.eq(fs.read(fname), payload, "File writes preserve line endings");
+assert.eq(fs.rlines(fname), lines, "rlines preserves whole lines and strips only line endings");
+handle = fs.open(fname);
+var collected = [];
+for (var line : handle) collected.push(line);
+handle.close();
+assert.eq(collected, lines, "File foreach agrees with rlines");
+
+handle = fs.open(fname, "r");
+fileIterator = iter(handle);
+assert.ok(fileIterator.advance(), "File iterator reads the first long line");
+assert.eq(fileIterator.current(), lines[0], "A 1023-byte line consumes its newline");
+assert.eq(handle.readLine(), longLine, "readLine shares the iterator's position");
+assert.eq(handle.readLine(), lines[2], "readLine keeps zero bytes and embedded carriage returns");
+assert.eq(handle.read(), rest, "Reading a line leaves the remaining bytes intact");
+handle.close();
+
+var edge = longLine + longLine.sub(0, 4095);
+fs.write(fname, edge + "\r\n" + edge + "\0");
+assert.eq(fs.rlines(fname), [edge, edge + "\0"], "rlines joins split CRLF and keeps a final NUL");
+
 # Path Module
 var absPath = path.abs(fname);
 assert.ok(path.isAbs(absPath), "Path absolute check");

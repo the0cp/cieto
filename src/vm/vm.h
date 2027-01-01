@@ -27,8 +27,6 @@ typedef enum{
 #define MAX_DEFERS 255
 #define VM_ERROR_MESSAGE_MAX 512
 
-typedef void(*VMWriteFunc)(const char* text, size_t length, void* userData);
-
 typedef struct CompileOpts{
     bool foldConst;
     bool eliminateMoves;
@@ -157,9 +155,6 @@ InterpreterStatus vmCallStack(VM* vm, int argCount);
 /* Enter with an empty stack. On success the stack stays empty and the cache owns the module. */
 InterpreterStatus vmImport(VM* vm, ObjectString* spec, ObjectModule** result);
 
-void vmWrite(VM* vm, const char* text, size_t length);
-void vmWriteCString(VM* vm, const char* text);
-void vmWriteError(VM* vm, const char* text, size_t length);
 void vmWriteErrorCString(VM* vm, const char* text);
 
 void runtimeError(VM* vm, const char* format, ...);

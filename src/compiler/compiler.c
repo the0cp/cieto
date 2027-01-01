@@ -82,7 +82,7 @@ static int globalSlotForToken(Compiler* compiler, Token* name);
 static int emitJmp(Compiler* compiler);
 static int emitJmpIfFalse(Compiler* compiler, int reg);
 static void patchJump(Compiler* compiler, int offset);
-static void emitLoop(Compiler* compiler, int loopStart);
+static int emitBackJump(Compiler* compiler, OpCode op, int reg, int target);
 static void emitClosure(Compiler* compiler, int destReg, int constIndex, Compiler* funcCompiler);
 
 static Token scanToken(Compiler* compiler){
@@ -856,17 +856,11 @@ static void funcExpr(Compiler* compiler, ExprDesc* expr, bool canAssign){
 static void funcDecl(Compiler* compiler){
     int global = parseVar(compiler, "Expect function name.");
     Token funcName = compiler->parser.pre;
-
-    if(compiler->scopeDepth > 0){
-        int reg = compiler->localCnt - 1;
-        compileFunc(compiler, TYPE_FUNC, reg, &funcName);
-        defineVar(compiler, global);
-    }else{
-        int tmpReg = getFreeReg(compiler);
-        compileFunc(compiler, TYPE_FUNC, tmpReg, &funcName);
-        emitABx(compiler, OP_SET_GLOBAL, tmpReg, global);
-        defineVar(compiler, global);
-    }
+    int reg = compiler->scopeDepth > 0 ? compiler->locals[compiler->localCnt - 1].reg
+                                       : getFreeReg(compiler);
+    compileFunc(compiler, TYPE_FUNC, reg, &funcName);
+    if(compiler->scopeDepth == 0) emitABx(compiler, OP_SET_GLOBAL, reg, global);
+    defineVar(compiler, global);
 }
 
 static void compileMethod(Compiler* compiler, Token recvName, Token methodName, FuncType type, int destReg){
@@ -1078,20 +1072,21 @@ static void block(Compiler* compiler){
     consume(compiler, TOKEN_RIGHT_BRACE, "Expect '}' after block.");
 }
 
+static int closeLocals(Compiler* compiler, int depth){
+    int keep = compiler->localCnt;
+    while(keep > 0 && compiler->locals[keep - 1].depth > depth) keep--;
+
+    // Foreach reserves hidden registers. One close covers every slot from this local up.
+    if(keep < compiler->localCnt){
+        emitABC(compiler, OP_CLOSE_UPVAL, compiler->locals[keep].reg, 0, 0);
+    }
+    return keep;
+}
+
 static void endScope(Compiler* compiler){
     compiler->scopeDepth--;
-    while(compiler->localCnt > 0 && 
-        compiler->locals[compiler->localCnt-1].depth > compiler->scopeDepth){
-            int closedReg = compiler->locals[compiler->localCnt - 1].reg;
-            emitABC(compiler, OP_CLOSE_UPVAL, closedReg, 0, 0);
-            compiler->localCnt--;
-    }
-
-    if(compiler->localCnt > 0){
-        compiler->freeReg = compiler->locals[compiler->localCnt - 1].reg + 1;
-    }else{
-        compiler->freeReg = 1;
-    }
+    compiler->localCnt = closeLocals(compiler, compiler->scopeDepth);
+    compiler->freeReg = firstTempReg(compiler);
 }
 
 static void stmt(Compiler* compiler){
@@ -1161,32 +1156,23 @@ static void sync(Compiler* compiler){
     }
 }
 
-static void ifStmt(Compiler* compiler){
-    /*
-    code: if (condition) { then_branch } else { else_branch }
-
-    Bytecode Layout & Jumps:
-    
-            +--------------------------------------------+
-            |                                            |
-            V                                            |
-    | ---cond--- | OP_JUMP_IF_FALSE | offset_to_else | OP_POP | ---then--- | OP_JUMP | offset_to_end | OP_POP | ---else--- |
-                                    |                                                ^
-                                    |                                                |
-                                    +------------------------------------------------+
-    */
-    consume(compiler, TOKEN_LEFT_PAREN, "Expect '(' after 'if'.");
+static int conditionJump(Compiler* compiler, TokenType end){
     ExprDesc condition;
     expression(compiler, &condition);
-    consume(compiler, TOKEN_RIGHT_PAREN, "Expect ')' after condition.");
+    consume(compiler, end, end == TOKEN_SEMICOLON ?
+            "Expect ';' after loop condition." : "Expect ')' after condition.");
 
-    int elseJmp;
-    if(!cmpJmp(compiler, &condition, &elseJmp)){
-        expr2NextReg(compiler, &condition);
-        int condReg = condition.data.loc.index;
-        elseJmp = emitJmpIfFalse(compiler, condReg);
-        freeExpr(compiler, &condition);
-    }
+    int jump;
+    if(cmpJmp(compiler, &condition, &jump)) return jump;
+    expr2NextReg(compiler, &condition);
+    jump = emitJmpIfFalse(compiler, condition.data.loc.index);
+    freeExpr(compiler, &condition);
+    return jump;
+}
+
+static void ifStmt(Compiler* compiler){
+    consume(compiler, TOKEN_LEFT_PAREN, "Expect '(' after 'if'.");
+    int elseJmp = conditionJump(compiler, TOKEN_RIGHT_PAREN);
 
     stmt(compiler);
     if(match(compiler, TOKEN_ELSE)){
@@ -1199,71 +1185,48 @@ static void ifStmt(Compiler* compiler){
     }
 }
 
-static void whileStmt(Compiler* compiler){
-    /*
-    code: while (condition) { body }
-
-    Bytecode Layout & Jumps:
-
-                            +---------------------------------------+
-                            |                                       |
-                            |                                       v
-    | ---cond--- | OP_JUMP_IF_FALSE | OP_POP | ---body--- | OP_LOOP | OP_POP |
-    ^                                                           |
-    |                                                           |
-    +-----------------------------------------------------------+
-    */
-
-    int loopStart = compiler->func->chunk.count;
-
+static Loop* beginLoop(Compiler* compiler){
     if(compiler->loopCnt == LOOP_MAX){
         errorAt(compiler, &compiler->parser.pre, "Too many nested loops.");
-        return;
+        return NULL;
     }
-    
-    Loop *loop = &compiler->loops[compiler->loopCnt++];
-    loop->start = loopStart;
+
+    Loop* loop = &compiler->loops[compiler->loopCnt++];
+    loop->start = compiler->func->chunk.count;
     loop->scopeDepth = compiler->scopeDepth;
+    loop->breakJump = -1;
+    loop->continueJump = -1;
     loop->breakCnt = 0;
+    return loop;
+}
+
+static void endLoop(Compiler* compiler, int iterReg){
+    Loop* loop = &compiler->loops[--compiler->loopCnt];
+    if(iterReg >= 0){
+        // Entry and continue step the iterator. Only a successful step re-enters the body.
+        patchJump(compiler, loop->continueJump);
+        int step = emitBackJump(compiler, OP_FOREACH, iterReg, loop->start + 1);
+        int* lines = compiler->func->chunk.lines;
+        lines[step] = lines[loop->start];
+    }else{
+        emitBackJump(compiler, OP_JMP, 0, loop->start);
+    }
+    patchJump(compiler, loop->breakJump);
+}
+
+static void whileStmt(Compiler* compiler){
+    Loop* loop = beginLoop(compiler);
+    if(!loop) return;
 
     consume(compiler, TOKEN_LEFT_PAREN, "Expect '(' after 'while'.");
-    ExprDesc condition;
-    expression(compiler, &condition);
-    consume(compiler, TOKEN_RIGHT_PAREN, "Expect ')' after condition.");
-
-    int exitJmp;
-    if(!cmpJmp(compiler, &condition, &exitJmp)){
-        expr2NextReg(compiler, &condition);
-        int condReg = condition.data.loc.index;
-        exitJmp = emitJmpIfFalse(compiler, condReg);
-        freeExpr(compiler, &condition);
-    }
+    loop->breakJump = conditionJump(compiler, TOKEN_RIGHT_PAREN);
 
     stmt(compiler);
-
-    emitLoop(compiler, loopStart);
-    patchJump(compiler, exitJmp);
+    endLoop(compiler, -1);
 }
 
 static void forStmt(Compiler* compiler){
-    /*
-    code: for (init; condition; increment) { body }
-
-    Bytecode Layout & Jumps:
-
-                 +------------------------------------------------------------------+
-                 |                                                  +---------------|-------------------------------+
-                 |                                              +---|---------------|--------------+                |
-                 |                                              |   |               |              |                |
-                 v                                              |   v               |              v                |
-    | ---init--- | ---cond--- | OP_JUMP_IF_FALSE | OP_POP | OP_JUMP | ---inc--- | OP_LOOP | OP_POP | ---body--- | OP_LOOP | OP_POP |
-                                        |                                                                                 ^
-                                        |                                                                                 |
-                                        +---------------------------------------------------------------------------------+
-    */
-    bool isForeach = false;
     int iterReg = -1;
-    int stateReg = -1;
 
     beginScope(compiler);
     consume(compiler, TOKEN_LEFT_PAREN, "Expect '(' after 'for'.");
@@ -1275,10 +1238,9 @@ static void forStmt(Compiler* compiler){
         consume(compiler, TOKEN_IDENTIFIER, "Expect variable name.");
         
         if(match(compiler, TOKEN_COLON)){
-            isForeach = true;
             iterReg = getFreeReg(compiler);
             reserveReg(compiler, 2);
-            stateReg = iterReg + 1;
+            int stateReg = iterReg + 1;
 
             ExprDesc iterExpr;
             expression(compiler, &iterExpr);
@@ -1290,13 +1252,11 @@ static void forStmt(Compiler* compiler){
             emitABC(compiler, OP_LOADNULL, stateReg, 0, 0);
 
             addLocal(compiler, varName);
-            reserveReg(compiler, 1);
             defineVar(compiler, 0);
             consume(compiler, TOKEN_RIGHT_PAREN, "Expect ')' after foreach variable.");
         }else{
             addLocal(compiler, varName);
             int reg = compiler->locals[compiler->localCnt - 1].reg;
-            reserveReg(compiler, 1);
             if(match(compiler, TOKEN_ASSIGN)){
                 ExprDesc initExpr;
                 expression(compiler, &initExpr);
@@ -1304,8 +1264,8 @@ static void forStmt(Compiler* compiler){
             }else{
                 emitABC(compiler, OP_LOADNULL, reg, 0, 0);
             }
-             defineVar(compiler, 0);
-             consume(compiler, TOKEN_SEMICOLON, "Expect ';' after loop initializer.");
+            defineVar(compiler, 0);
+            consume(compiler, TOKEN_SEMICOLON, "Expect ';' after loop initializer.");
         }
     }else{
         ExprDesc initExpr;
@@ -1314,88 +1274,36 @@ static void forStmt(Compiler* compiler){
         consume(compiler, TOKEN_SEMICOLON, "Expect ';' after loop initializer.");
     }
 
-    int loopStart = compiler->func->chunk.count;
-    if(compiler->loopCnt == LOOP_MAX){
-        errorAt(compiler, &compiler->parser.pre, "Too many nested loops.");
+    Loop* loop = beginLoop(compiler);
+    if(!loop){
+        endScope(compiler);
         return;
     }
-    
-    Loop *loop = &compiler->loops[compiler->loopCnt++];
-    loop->start = loopStart;
-    loop->scopeDepth = compiler->scopeDepth;
-    loop->breakCnt = 0;
 
-    int exitJmp = -1;
-    if(isForeach){
-        exitJmp = emitAsBx(compiler, OP_FOREACH, iterReg, 0);
+    if(iterReg >= 0){
+        loop->continueJump = emitJmp(compiler);
     }else{
         if(!match(compiler, TOKEN_SEMICOLON)){
-            ExprDesc condition;
-            expression(compiler, &condition);
-            consume(compiler, TOKEN_SEMICOLON, "Expect ';' after loop condition.");
-
-            if(!cmpJmp(compiler, &condition, &exitJmp)){
-                expr2NextReg(compiler, &condition);
-                exitJmp = emitJmpIfFalse(compiler, condition.data.loc.index);
-                freeExpr(compiler, &condition);
-            }
+            loop->breakJump = conditionJump(compiler, TOKEN_SEMICOLON);
         }
-    }
-    
-    int bodyJmp = -1;
-    int incStart = -1;
-
-    if(!isForeach){
-        bodyJmp = emitJmp(compiler);
-        incStart = compiler->func->chunk.count;
-        loop->start = incStart;
-
         if(!match(compiler, TOKEN_RIGHT_PAREN)){
+            // Skip the increment on entry. Both continue and the loop back edge run it.
+            int conditionStart = loop->start;
+            int bodyJmp = emitJmp(compiler);
+            loop->start = compiler->func->chunk.count;
+
             ExprDesc incExpr;
             expression(compiler, &incExpr);
             freeExpr(compiler, &incExpr);
             consume(compiler, TOKEN_RIGHT_PAREN, "Expect ')' after loop increment.");
+            emitBackJump(compiler, OP_JMP, 0, conditionStart);
+            patchJump(compiler, bodyJmp);
         }
-
-        int loopJmpIndex = emitJmp(compiler);
-        int loopOffset = loopStart - loopJmpIndex - 1;
-        compiler->func->chunk.code[loopJmpIndex] = CREATE_AsBx(OP_JMP, 0, loopOffset);
-        patchJump(compiler, bodyJmp);
     }
 
-    
     stmt(compiler);
-
-    if(isForeach){
-        emitLoop(compiler, loopStart);
-    }else{
-        int incJmp = emitJmp(compiler);
-        int incOffset = incStart - incJmp - 1;
-        compiler->func->chunk.code[incJmp] = CREATE_AsBx(OP_JMP, 0, incOffset);
-    }
-
-    
-    if(exitJmp != -1){
-        patchJump(compiler, exitJmp);
-    }
-
-    for(int i = 0; i < loop->breakCnt; i++){
-        patchJump(compiler, loop->breakJump[i]);
-    }
-
-    compiler->loopCnt--;
+    endLoop(compiler, iterReg);
     endScope(compiler);
-}
-
-static void closeUpvalues(Compiler* compiler, int scopeDepth){
-    int i = compiler->localCnt - 1;
-    while(i >= 0 && compiler->locals[i].depth > scopeDepth){
-        i--;
-    }
-
-    if(i + 1 < compiler->localCnt){
-        emitABC(compiler, OP_CLOSE_UPVAL, i + 1, 0, 0);
-    }
 }
 
 static void breakStmt(Compiler* compiler){
@@ -1405,13 +1313,15 @@ static void breakStmt(Compiler* compiler){
     }
     consume(compiler, TOKEN_SEMICOLON, "Expect ';' after 'break'.");
 
-    Loop *loop = &compiler->loops[compiler->loopCnt - 1];
-    closeUpvalues(compiler, loop->scopeDepth);
+    Loop* loop = &compiler->loops[compiler->loopCnt - 1];
+    closeLocals(compiler, loop->scopeDepth);
     if(loop->breakCnt == LOOP_MAX){
         errorAt(compiler, &compiler->parser.pre, "Too many breaks in one loop.");
         return;
     }
-    loop->breakJump[loop->breakCnt++] = emitJmp(compiler);
+    loop->breakCnt++;
+    loop->breakJump = loop->breakJump < 0 ? emitJmp(compiler)
+                                         : emitBackJump(compiler, OP_JMP, 0, loop->breakJump);
 }
 
 static void continueStmt(Compiler* compiler){
@@ -1421,9 +1331,13 @@ static void continueStmt(Compiler* compiler){
     }
     consume(compiler, TOKEN_SEMICOLON, "Expect ';' after 'continue'.");
 
-    Loop *loop = &compiler->loops[compiler->loopCnt - 1];
-    closeUpvalues(compiler, loop->scopeDepth);
-    emitLoop(compiler, loop->start);
+    Loop* loop = &compiler->loops[compiler->loopCnt - 1];
+    closeLocals(compiler, loop->scopeDepth);
+    if(loop->continueJump < 0){
+        emitBackJump(compiler, OP_JMP, 0, loop->start);
+    }else{
+        loop->continueJump = emitBackJump(compiler, OP_JMP, 0, loop->continueJump);
+    }
 }
 
 static void switchStmt(Compiler* compiler){
@@ -1751,10 +1665,6 @@ static void declLocal(Compiler* compiler){
     }
 
     addLocal(compiler, *name);
-
-    if(compiler->freeReg < compiler->localCnt){
-        compiler->freeReg = compiler->localCnt;
-    }   // local variable is stored in register with same index as local variable count
 }
 
 static int parseVar(Compiler* compiler, const char* err){
@@ -1824,21 +1734,20 @@ static int resolveUpvalue(Compiler* compiler, Token* name){
 }
 
 static int emitJmp(Compiler* compiler){
-    int instructionIndex = emitAsBx(compiler, OP_JMP, 0, 0);
-    return instructionIndex;
+    return emitAsBx(compiler, OP_JMP, 0, 0);
 }
 
 static int emitJmpIfFalse(Compiler* compiler, int reg){
-    int instructionIndex = emitAsBx(compiler, OP_JMP_IF_FALSE, reg, 0);
-    return instructionIndex;
+    return emitAsBx(compiler, OP_JMP_IF_FALSE, reg, 0);
 }
 
-static void emitLoop(Compiler* compiler, int loopStart){
-    int offset = loopStart - compiler->func->chunk.count - 1;
+static int emitBackJump(Compiler* compiler, OpCode op, int reg, int target){
+    int offset = target - (int)compiler->func->chunk.count - 1;
     if(offset < -OFFSET_sBx){
         errorAt(compiler, &compiler->parser.pre, "Loop body too large.");
+        return emitJmp(compiler);
     }
-    emitAsBx(compiler, OP_JMP, 0, offset);
+    return emitAsBx(compiler, op, reg, offset);
 }
 
 static void emitClosure(Compiler* compiler, int destReg, int constIndex, Compiler* funcCompiler){
@@ -1851,14 +1760,21 @@ static void emitClosure(Compiler* compiler, int destReg, int constIndex, Compile
 }
 
 static void patchJump(Compiler* compiler, int jmpIndex){
-    int jmpTarget = compiler->func->chunk.count;
-    int offset = jmpTarget - jmpIndex - 1;
-    if(offset > MAX_BX >> 1){
-        errorAt(compiler, &compiler->parser.pre, "Too much code to jump over.");
+    Chunk* chunk = &compiler->func->chunk;
+    while(jmpIndex >= 0){
+        int offset = (int)chunk->count - jmpIndex - 1;
+        if(offset > OFFSET_sBx){
+            errorAt(compiler, &compiler->parser.pre, "Too much code to jump over.");
+            return;
+        }
+        Instruction jump = chunk->code[jmpIndex];
+        chunk->code[jmpIndex] = CREATE_AsBx(GET_OPCODE(jump), GET_ARG_A(jump), offset);
+
+        // Pending breaks and continues link back to the previous jump. Zero ends the chain.
+        int back = GET_ARG_sBx(jump);
+        if(back == 0) break;
+        jmpIndex += back + 1;
     }
-    Instruction* instruction = compiler->func->chunk.code;
-    Instruction prevInstruction = instruction[jmpIndex];
-    instruction[jmpIndex] = CREATE_AsBx(GET_OPCODE(prevInstruction), GET_ARG_A(prevInstruction), offset);
 }
 
 static ObjectFunc* stopCompiler(Compiler* compiler){

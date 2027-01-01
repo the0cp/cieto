@@ -15,6 +15,49 @@ for (var i = 0; i < 10; i++) {
 # Expected: 1 + 3 + 5 = 9
 assert.eq(sum, 9, "For loop with break and continue");
 
+var visits = 0;
+for (var outer = 0; outer < 3; outer++) {
+    while (visits < 4) {
+        visits++;
+        if (visits == 1) continue;
+        break;
+    }
+    break;
+}
+assert.eq(visits, 2, "Break exits the nearest loop and restores the outer loop");
+for (; visits < 3;) {
+    visits++;
+    if (visits == 3) continue;
+    visits = 9;
+}
+assert.eq(visits, 3, "Continue goes straight to the condition without an increment");
+
+var picked = [];
+for (var stop : [2, 4]) {
+    for (var item : [0, 1, 2, 3, 4]) {
+        func getItem() { return item; }
+        if (getItem() == 0) continue;
+        if (item == 1) continue;
+        picked.push(getItem());
+        if (item == stop) break;
+        if (item == 3) break;
+    }
+}
+assert.eq(picked, [2, 2, 3], "Nested foreach keeps local functions and jump targets separate");
+
+for (var start : [1]) {
+    var x = start;
+    var set = func() { x = 2; };
+    while (start < 3) {
+        var local = start;
+        start++;
+        if (local == 1) continue;
+        break;
+    }
+    set();
+    assert.eq(x, 2, "Inner loop exits leave outer captures open");
+}
+
 # Switch Statement
 var val = 2;
 var res = "";

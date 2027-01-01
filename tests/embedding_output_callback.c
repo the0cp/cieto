@@ -100,6 +100,15 @@ static int runTest(CieVM* vm){
     CHECK(err.length == emitted);
     CHECK(cie_vm_last_error(vm) == NULL);
     CHECK(strcmp(out.data, "1\n3\n") == 0);
+
+    err.length = 0;
+    err.reentry = CIE_STATUS_OK;
+    status = cie_vm_eval(vm, "import \"io\"; io.eprint([1, true]); io.stdin.close();", NULL);
+    CHECK_STATUS(status, CIE_STATUS_OK);
+    CHECK_STATUS(err.reentry, CIE_STATUS_RUNTIME_ERROR);
+    CHECK(strcmp(err.data, "[1, true]\n") == 0);
+    CHECK(strcmp(out.data, "1\n3\n") == 0);
+    CHECK(cie_vm_last_error(vm) == NULL);
     return 0;
 }
 
